@@ -1,7 +1,6 @@
 import express from 'express';
 import { createServer } from 'http';
 import { Server } from 'socket.io';
-import Database from 'better-sqlite3';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
@@ -11,123 +10,204 @@ import QRCode from 'qrcode';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Ensure data directory exists
-const dataDir = path.join(__dirname, 'data');
-if (!fs.existsSync(dataDir)) {
-  fs.mkdirSync(dataDir, { recursive: true });
+// In-memory data store replacing native better-sqlite3 for container compatibility.
+// Note: Data is ephemeral and resets when the server restarts.
+interface EventSettings {
+  id: number;
+  site_title: string;
+  header_icon: string;
+  header_logo_url: string;
+  event_title: string;
+  event_subtitle: string;
+  hero_badge_text: string;
+  hero_title: string;
+  event_description: string;
+  event_date: string;
+  start_time: string;
+  end_time: string;
+  venue: string;
+  address: string;
+  map_link: string;
+  register_form_title: string;
+  register_button_text: string;
+  ticket_search_title: string;
+  ticket_search_description: string;
+  ticket_search_button_text: string;
+  competition_title: string;
+  competition_description: string;
+  draw_badge_text: string;
+  draw_title: string;
+  draw_description: string;
+  competition_active: number;
+  draw_active: number;
+  competition_status: string;
+  draw_status: string;
+  min_passing_score: number;
+  min_correct_count: number;
+  prize_count: number;
+  digit_animation_speed: number;
+  show_nav_home: number;
+  show_nav_competition: number;
+  show_nav_draw: number;
+  show_nav_ticket: number;
+  nav_home_label: string;
+  nav_competition_label: string;
+  nav_draw_label: string;
+  nav_ticket_label: string;
 }
 
-const dbPath = path.join(dataDir, 'event.sqlite');
-const db = new Database(dbPath);
+interface AdminUser {
+  id: number;
+  username: string;
+  password_hash: string;
+}
 
-// Enable WAL mode & foreign keys
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
+interface Registrant {
+  id: number;
+  first_name: string;
+  last_name: string;
+  mobile: string;
+  national_id: string;
+  organization: string;
+  token: string;
+  registered_at: string;
+  present: number;
+}
 
-// Initialize Database Tables
-db.exec(`
-  CREATE TABLE IF NOT EXISTS settings (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    event_title TEXT DEFAULT 'هفته امنیت سایبری ۱۴۰۵',
-    event_subtitle TEXT DEFAULT 'سامانه جامع ثبت‌نام، مسابقه و قرعه‌کشی زنده',
-    event_description TEXT DEFAULT 'به رویداد بزرگ هفته امنیت سایبری خوش آمدید. با شرکت در مسابقه و قرعه‌کشی، جوایز ارزنده ببرید.',
-    event_date TEXT DEFAULT '۱۵ لغرف ۲۱ آذر ۱۴۰۵',
-    start_time TEXT DEFAULT '09:00',
-    end_time TEXT DEFAULT '17:00',
-    venue TEXT DEFAULT 'سالن همایش‌های بین‌المللی برج میلاد',
-    address TEXT DEFAULT 'تهران، بزرگراه شیخ فضل‌الله نوری',
-    map_link TEXT DEFAULT '',
-    competition_active INTEGER DEFAULT 0,
-    draw_active INTEGER DEFAULT 0,
-    competition_status TEXT DEFAULT 'waiting', -- waiting, running, finished
-    draw_status TEXT DEFAULT 'waiting', -- waiting, running, finished
-    min_passing_score INTEGER DEFAULT 60,
-    min_correct_count INTEGER DEFAULT 3,
-    prize_count INTEGER DEFAULT 5,
-    digit_animation_speed INTEGER DEFAULT 1500
-  );
+interface Question {
+  id: number;
+  text: string;
+  type: string;
+  options: string; // JSON array string
+  correct_answer: string;
+  points: number;
+  time_limit: number;
+  order_index: number;
+  active: number;
+}
 
-  INSERT OR IGNORE INTO settings (id) VALUES (1);
+interface CompetitionSession {
+  id: number;
+  registrant_id: number;
+  started_at: string;
+  finished_at: string | null;
+  score: number;
+  correct_count: number;
+  incorrect_count: number;
+  status: string;
+}
 
-  CREATE TABLE IF NOT EXISTS admin_users (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    username TEXT UNIQUE NOT NULL,
-    password_hash TEXT NOT NULL
-  );
+interface CompetitionAnswer {
+  id: number;
+  session_id: number;
+  question_id: number;
+  selected_answer: string;
+  is_correct: number;
+  answered_at: string;
+}
 
-  CREATE TABLE IF NOT EXISTS registrants (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    first_name TEXT NOT NULL,
-    last_name TEXT NOT NULL,
-    mobile TEXT UNIQUE NOT NULL,
-    national_id TEXT UNIQUE NOT NULL,
-    token TEXT UNIQUE NOT NULL,
-    registered_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    present INTEGER DEFAULT 0
-  );
+interface Winner {
+  id: number;
+  registrant_id: number;
+  rank: number;
+  drawn_at: string;
+  prize_title: string;
+}
 
-  CREATE TABLE IF NOT EXISTS questions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    text TEXT NOT NULL,
-    type TEXT DEFAULT 'multiple_choice', -- multiple_choice, true_false
-    options TEXT NOT NULL, -- JSON array of strings
-    correct_answer TEXT NOT NULL,
-    points INTEGER DEFAULT 10,
-    time_limit INTEGER DEFAULT 30, -- seconds
-    order_index INTEGER DEFAULT 0,
-    active INTEGER DEFAULT 1
-  );
+interface AuditLog {
+  id: number;
+  action: string;
+  details: string | null;
+  timestamp: string;
+}
 
-  CREATE TABLE IF NOT EXISTS competition_sessions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    registrant_id INTEGER NOT NULL,
-    started_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    finished_at DATETIME,
-    score INTEGER DEFAULT 0,
-    correct_count INTEGER DEFAULT 0,
-    incorrect_count INTEGER DEFAULT 0,
-    status TEXT DEFAULT 'in_progress', -- in_progress, finished
-    FOREIGN KEY (registrant_id) REFERENCES registrants(id) ON DELETE CASCADE
-  );
+const nowIso = () => new Date().toISOString().replace('T', ' ').slice(0, 19);
+const todayDate = () => new Date().toISOString().slice(0, 10);
 
-  CREATE TABLE IF NOT EXISTS competition_answers (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    session_id INTEGER NOT NULL,
-    question_id INTEGER NOT NULL,
-    selected_answer TEXT NOT NULL,
-    is_correct INTEGER DEFAULT 0,
-    answered_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (session_id) REFERENCES competition_sessions(id) ON DELETE CASCADE,
-    FOREIGN KEY (question_id) REFERENCES questions(id) ON DELETE CASCADE
-  );
+const store = {
+  settings: {
+    id: 1,
+    site_title: 'هفته امنیت سایبری - سامانه ثبت‌نام و مسابقه آنلاین',
+    header_icon: 'shield',
+    header_logo_url: '',
+    event_title: 'هفته امنیت سایبری ۱۴۰۵',
+    event_subtitle: 'سامانه جامع ثبت‌نام، مسابقه و قرعه‌کشی زنده',
+    hero_badge_text: 'رویداد ملی سالانه',
+    hero_title: 'هفته امنیت سایبری ۱۴۰۵',
+    event_description: 'به رویداد بزرگ هفته امنیت سایبری خوش آمدید. با شرکت در مسابقه و قرعه‌کشی، جوایز ارزنده ببرید.',
+    event_date: '۱۵ لغایت ۲۱ آذر ۱۴۰۵',
+    start_time: '09:00',
+    end_time: '17:00',
+    venue: 'سالن همایش‌های بین‌المللی برج میلاد',
+    address: 'تهران، بزرگراه شیخ فضل‌الله نوری',
+    map_link: '',
+    register_form_title: 'فرم ثبت‌نام در رویداد',
+    register_button_text: 'تکمیل ثبت‌نام و دریافت بلیت',
+    ticket_search_title: 'پیگیری بلیت دیجیتال',
+    ticket_search_description: 'کد پیگیری یا توکن اختصاصی بلیت خود را وارد کنید تا بلیت شما نمایش داده شود.',
+    ticket_search_button_text: 'جستجوی بلیت',
+    competition_title: 'ورود به مسابقه آنلاین',
+    competition_description: 'برای شرکت در مسابقه امنیت سایبری، شماره موبایل یا کد ملی ثبت‌نامی خود را وارد کنید.',
+    draw_badge_text: 'قرعه‌کشی زنده و جوایز ویژه',
+    draw_title: 'گردونه دیجیتال انتخاب برندگان',
+    draw_description: 'برندگان از میان شرکت‌کنندگانی که حد نصاب امتیاز مسابقه را کسب کرده‌اند به‌صورت کاملاً تصادفی انتخاب می‌شوند.',
+    competition_active: 0,
+    draw_active: 0,
+    competition_status: 'waiting',
+    draw_status: 'waiting',
+    min_passing_score: 60,
+    min_correct_count: 3,
+    prize_count: 5,
+    digit_animation_speed: 1500,
+    show_nav_home: 1,
+    show_nav_competition: 0,
+    show_nav_draw: 0,
+    show_nav_ticket: 1,
+    nav_home_label: 'ثبت‌نام رویداد',
+    nav_competition_label: 'مسابقه آنلاین',
+    nav_draw_label: 'قرعه‌کشی زنده',
+    nav_ticket_label: 'پیگیری بلیت'
+  } as EventSettings,
+  admin_users: [] as AdminUser[],
+  registrants: [] as Registrant[],
+  questions: [] as Question[],
+  competition_sessions: [] as CompetitionSession[],
+  competition_answers: [] as CompetitionAnswer[],
+  winners: [] as Winner[],
+  audit_logs: [] as AuditLog[]
+};
 
-  CREATE TABLE IF NOT EXISTS winners (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    registrant_id INTEGER NOT NULL,
-    rank INTEGER NOT NULL,
-    drawn_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    prize_title TEXT DEFAULT 'جایزه ویژه هفته امنیت سایبری',
-    FOREIGN KEY (registrant_id) REFERENCES registrants(id) ON DELETE CASCADE
-  );
+const seq = {
+  admin_users: 1,
+  registrants: 1,
+  questions: 1,
+  competition_sessions: 1,
+  competition_answers: 1,
+  winners: 1,
+  audit_logs: 1
+};
 
-  CREATE TABLE IF NOT EXISTS audit_logs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    action TEXT NOT NULL,
-    details TEXT,
-    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-  );
-`);
+function addAuditLog(action: string, details: string | null = null) {
+  store.audit_logs.push({
+    id: seq.audit_logs++,
+    action,
+    details,
+    timestamp: nowIso()
+  });
+}
 
-// Seed Admin user if none exists (username: admin, password: admin123 -> SHA-256 hash)
-const adminCount = db.prepare('SELECT COUNT(*) as count FROM admin_users').get() as { count: number };
-if (adminCount.count === 0) {
+// Seed Admin user (username: admin, password: admin123 -> SHA-256 hash)
+if (store.admin_users.length === 0) {
   const hash = crypto.createHash('sha256').update('admin123').digest('hex');
-  db.prepare('INSERT INTO admin_users (username, password_hash) VALUES (?, ?)').run('admin', hash);
+  store.admin_users.push({
+    id: seq.admin_users++,
+    username: 'admin',
+    password_hash: hash
+  });
 }
 
-// Seed default questions if none exist
-const questionCount = db.prepare('SELECT COUNT(*) as count FROM questions').get() as { count: number };
-if (questionCount.count === 0) {
+// Seed default questions
+if (store.questions.length === 0) {
   const defaultQuestions = [
     {
       text: 'کدام‌یک از روش‌های زیر نمونه بارز مهندسی اجتماعی (Social Engineering) محسوب می‌شود؟',
@@ -196,20 +276,24 @@ if (questionCount.count === 0) {
     }
   ];
 
-  const insertQ = db.prepare(`
-    INSERT INTO questions (text, type, options, correct_answer, points, time_limit, order_index)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `);
-
   for (const q of defaultQuestions) {
-    insertQ.run(q.text, q.type, q.options, q.correct_answer, q.points, q.time_limit, q.order_index);
+    store.questions.push({
+      id: seq.questions++,
+      text: q.text,
+      type: q.type,
+      options: q.options,
+      correct_answer: q.correct_answer,
+      points: q.points,
+      time_limit: q.time_limit,
+      order_index: q.order_index,
+      active: 1
+    });
   }
 }
 
 // Iranian National ID validation function
 function isValidNationalId(nationalId: string): boolean {
   if (!/^\d{10}$/.test(nationalId)) return false;
-  // Check for repeated digits like 0000000000
   if (/^(\d)\1{9}$/.test(nationalId)) return false;
 
   const check = parseInt(nationalId[9], 10);
@@ -232,7 +316,7 @@ const io = new Server(server, {
   cors: { origin: '*' }
 });
 
-app.use(express.json());
+app.use(express.json({ limit: '5mb' }));
 
 // Socket.io connections
 io.on('connection', (socket) => {
@@ -247,58 +331,85 @@ io.on('connection', (socket) => {
 
 // Get Settings
 app.get('/api/settings', (req, res) => {
-  const settings = db.prepare('SELECT * FROM settings WHERE id = 1').get();
-  res.json(settings);
+  res.json(store.settings);
 });
 
 // Update Settings (Admin)
 app.put('/api/admin/settings', (req, res) => {
   const {
-    event_title, event_subtitle, event_description, event_date,
+    site_title, header_icon, header_logo_url,
+    event_title, event_subtitle, hero_badge_text, hero_title, event_description, event_date,
     start_time, end_time, venue, address, map_link,
-    competition_active, draw_active, min_passing_score, min_correct_count, prize_count, digit_animation_speed
+    register_form_title, register_button_text,
+    ticket_search_title, ticket_search_description, ticket_search_button_text,
+    competition_title, competition_description,
+    draw_badge_text, draw_title, draw_description,
+    competition_active, draw_active, min_passing_score, min_correct_count, prize_count, digit_animation_speed,
+    show_nav_home, show_nav_competition, show_nav_draw, show_nav_ticket,
+    nav_home_label, nav_competition_label, nav_draw_label, nav_ticket_label
   } = req.body;
 
-  db.prepare(`
-    UPDATE settings SET
-      event_title = COALESCE(?, event_title),
-      event_subtitle = COALESCE(?, event_subtitle),
-      event_description = COALESCE(?, event_description),
-      event_date = COALESCE(?, event_date),
-      start_time = COALESCE(?, start_time),
-      end_time = COALESCE(?, end_time),
-      venue = COALESCE(?, venue),
-      address = COALESCE(?, address),
-      map_link = COALESCE(?, map_link),
-      competition_active = COALESCE(?, competition_active),
-      draw_active = COALESCE(?, draw_active),
-      min_passing_score = COALESCE(?, min_passing_score),
-      min_correct_count = COALESCE(?, min_correct_count),
-      prize_count = COALESCE(?, prize_count),
-      digit_animation_speed = COALESCE(?, digit_animation_speed)
-    WHERE id = 1
-  `).run(
-    event_title, event_subtitle, event_description, event_date,
-    start_time, end_time, venue, address, map_link,
-    competition_active, draw_active, min_passing_score, min_correct_count, prize_count, digit_animation_speed
-  );
+  const coalesce = <T,>(nextVal: T | null | undefined, prevVal: T): T =>
+    nextVal !== undefined && nextVal !== null ? nextVal : prevVal;
 
-  const updated = db.prepare('SELECT * FROM settings WHERE id = 1').get();
-  io.emit('settings_updated', updated);
-  res.json({ success: true, settings: updated });
+  store.settings = {
+    ...store.settings,
+    site_title: coalesce(site_title, store.settings.site_title),
+    header_icon: coalesce(header_icon, store.settings.header_icon),
+    header_logo_url: coalesce(header_logo_url, store.settings.header_logo_url),
+    event_title: coalesce(event_title, store.settings.event_title),
+    event_subtitle: coalesce(event_subtitle, store.settings.event_subtitle),
+    hero_badge_text: coalesce(hero_badge_text, store.settings.hero_badge_text),
+    hero_title: coalesce(hero_title, store.settings.hero_title),
+    event_description: coalesce(event_description, store.settings.event_description),
+    event_date: coalesce(event_date, store.settings.event_date),
+    start_time: coalesce(start_time, store.settings.start_time),
+    end_time: coalesce(end_time, store.settings.end_time),
+    venue: coalesce(venue, store.settings.venue),
+    address: coalesce(address, store.settings.address),
+    map_link: coalesce(map_link, store.settings.map_link),
+    register_form_title: coalesce(register_form_title, store.settings.register_form_title),
+    register_button_text: coalesce(register_button_text, store.settings.register_button_text),
+    ticket_search_title: coalesce(ticket_search_title, store.settings.ticket_search_title),
+    ticket_search_description: coalesce(ticket_search_description, store.settings.ticket_search_description),
+    ticket_search_button_text: coalesce(ticket_search_button_text, store.settings.ticket_search_button_text),
+    competition_title: coalesce(competition_title, store.settings.competition_title),
+    competition_description: coalesce(competition_description, store.settings.competition_description),
+    draw_badge_text: coalesce(draw_badge_text, store.settings.draw_badge_text),
+    draw_title: coalesce(draw_title, store.settings.draw_title),
+    draw_description: coalesce(draw_description, store.settings.draw_description),
+    competition_active: coalesce(competition_active, store.settings.competition_active),
+    draw_active: coalesce(draw_active, store.settings.draw_active),
+    min_passing_score: coalesce(min_passing_score, store.settings.min_passing_score),
+    min_correct_count: coalesce(min_correct_count, store.settings.min_correct_count),
+    prize_count: coalesce(prize_count, store.settings.prize_count),
+    digit_animation_speed: coalesce(digit_animation_speed, store.settings.digit_animation_speed),
+    show_nav_home: coalesce(show_nav_home, store.settings.show_nav_home),
+    show_nav_competition: coalesce(show_nav_competition, store.settings.show_nav_competition),
+    show_nav_draw: coalesce(show_nav_draw, store.settings.show_nav_draw),
+    show_nav_ticket: coalesce(show_nav_ticket, store.settings.show_nav_ticket),
+    nav_home_label: coalesce(nav_home_label, store.settings.nav_home_label),
+    nav_competition_label: coalesce(nav_competition_label, store.settings.nav_competition_label),
+    nav_draw_label: coalesce(nav_draw_label, store.settings.nav_draw_label),
+    nav_ticket_label: coalesce(nav_ticket_label, store.settings.nav_ticket_label)
+  };
+
+  io.emit('settings_updated', store.settings);
+  res.json({ success: true, settings: store.settings });
 });
 
 // Register User
 app.post('/api/register', async (req, res) => {
   try {
-    let { first_name, last_name, mobile, national_id } = req.body;
+    let { first_name, last_name, mobile, national_id, organization } = req.body;
 
-    if (!first_name || !last_name || !mobile || !national_id) {
+    if (!first_name || !last_name || !mobile || !national_id || !organization || !String(organization).trim()) {
       return res.status(400).json({ error: 'لطفاً تمام فیلدهای ضروری را پر کنید.' });
     }
 
-    mobile = mobile.trim();
-    national_id = national_id.trim();
+    mobile = String(mobile).trim();
+    national_id = String(national_id).trim();
+    organization = String(organization).trim();
 
     if (!isValidMobile(mobile)) {
       return res.status(400).json({ error: 'شماره موبایل نامعتبر است (باید ۱۱ رقم و با 09 شروع شود).' });
@@ -309,7 +420,7 @@ app.post('/api/register', async (req, res) => {
     }
 
     // Check duplicate mobile or national_id
-    const existing = db.prepare('SELECT * FROM registrants WHERE mobile = ? OR national_id = ?').get(mobile, national_id) as any;
+    const existing = store.registrants.find(r => r.mobile === mobile || r.national_id === national_id);
     if (existing) {
       if (existing.mobile === mobile) {
         return res.status(400).json({ error: 'این شماره موبایل قبلاً در سامانه ثبت‌نام کرده است.', token: existing.token });
@@ -322,20 +433,29 @@ app.post('/api/register', async (req, res) => {
     // Generate unique secure token for ticket & QR code
     const token = crypto.randomBytes(16).toString('hex');
 
-    const info = db.prepare(`
-      INSERT INTO registrants (first_name, last_name, mobile, national_id, token)
-      VALUES (?, ?, ?, ?, ?)
-    `).run(first_name.trim(), last_name.trim(), mobile, national_id, token);
-
-    const registrantId = info.lastInsertRowid;
-    const registrant = db.prepare('SELECT * FROM registrants WHERE id = ?').get(registrantId);
+    const registrant: Registrant = {
+      id: seq.registrants++,
+      first_name: String(first_name).trim(),
+      last_name: String(last_name).trim(),
+      mobile,
+      national_id,
+      organization,
+      token,
+      registered_at: nowIso(),
+      present: 0
+    };
+    store.registrants.push(registrant);
 
     // Generate QR Code data URL
     const qrDataUrl = await QRCode.toDataURL(token, { width: 300, margin: 2 });
 
-    db.prepare('INSERT INTO audit_logs (action, details) VALUES (?, ?)').run('REGISTER_USER', `ثبت‌نام کاربر جدید: ${first_name} ${last_name} (${mobile})`);
+    addAuditLog('REGISTER_USER', `ثبت‌نام کاربر جدید: ${registrant.first_name} ${registrant.last_name} - ${organization} (${mobile})`);
 
-    io.emit('user_registered', { registrantId, first_name, last_name });
+    io.emit('user_registered', {
+      registrantId: registrant.id,
+      first_name: registrant.first_name,
+      last_name: registrant.last_name
+    });
 
     res.json({
       success: true,
@@ -353,18 +473,17 @@ app.post('/api/register', async (req, res) => {
 app.get('/api/ticket/:token', async (req, res) => {
   try {
     const { token } = req.params;
-    const registrant = db.prepare('SELECT * FROM registrants WHERE token = ?').get(token) as any;
+    const registrant = store.registrants.find(r => r.token === token);
 
     if (!registrant) {
       return res.status(404).json({ error: 'بلیت مورد نظر یافت نشد.' });
     }
 
-    const settings = db.prepare('SELECT * FROM settings WHERE id = 1').get();
     const qrCode = await QRCode.toDataURL(token, { width: 300, margin: 2 });
 
     res.json({
       registrant,
-      settings,
+      settings: store.settings,
       qrCode
     });
   } catch (err) {
@@ -379,19 +498,19 @@ app.post('/api/admin/login', (req, res) => {
     return res.status(400).json({ error: 'نام کاربری و رمز عبور الزامی است.' });
   }
 
-  const admin = db.prepare('SELECT * FROM admin_users WHERE username = ?').get(username) as any;
+  const admin = store.admin_users.find(u => u.username === username);
   if (!admin) {
     return res.status(401).json({ error: 'نام کاربری یا رمز عبور اشتباه است.' });
   }
 
   const hash = crypto.createHash('sha256').update(password).digest('hex');
   if (hash !== admin.password_hash) {
-    db.prepare('INSERT INTO audit_logs (action, details) VALUES (?, ?)').run('ADMIN_LOGIN_FAIL', `تلاش ناموفق ورود برای نام کاربری: ${username}`);
+    addAuditLog('ADMIN_LOGIN_FAIL', `تلاش ناموفق ورود برای نام کاربری: ${username}`);
     return res.status(401).json({ error: 'نام کاربری یا رمز عبور اشتباه است.' });
   }
 
   const sessionToken = crypto.randomBytes(32).toString('hex');
-  db.prepare('INSERT INTO audit_logs (action, details) VALUES (?, ?)').run('ADMIN_LOGIN_SUCCESS', `ورود موفق ادمین: ${username}`);
+  addAuditLog('ADMIN_LOGIN_SUCCESS', `ورود موفق ادمین: ${username}`);
 
   res.json({
     success: true,
@@ -407,38 +526,57 @@ app.put('/api/admin/password', (req, res) => {
     return res.status(400).json({ error: 'رمز عبور فعلی و جدید الزامی است.' });
   }
 
-  const admin = db.prepare('SELECT * FROM admin_users WHERE username = ?').get('admin') as any;
+  const admin = store.admin_users.find(u => u.username === 'admin');
+  if (!admin) {
+    return res.status(404).json({ error: 'کاربر ادمین یافت نشد.' });
+  }
+
   const currentHash = crypto.createHash('sha256').update(current_password).digest('hex');
   if (currentHash !== admin.password_hash) {
     return res.status(400).json({ error: 'رمز عبور فعلی اشتباه است.' });
   }
 
-  const newHash = crypto.createHash('sha256').update(new_password).digest('hex');
-  db.prepare('UPDATE admin_users SET password_hash = ? WHERE username = ?').run(newHash, 'admin');
-  db.prepare('INSERT INTO audit_logs (action, details) VALUES (?, ?)').run('CHANGE_ADMIN_PASSWORD', 'تغییر رمز عبور ادمین');
+  admin.password_hash = crypto.createHash('sha256').update(new_password).digest('hex');
+  addAuditLog('CHANGE_ADMIN_PASSWORD', 'تغییر رمز عبور ادمین');
 
   res.json({ success: true, message: 'رمز عبور با موفقیت تغییر یافت.' });
 });
 
 // Admin Statistics Dashboard
 app.get('/api/admin/stats', (req, res) => {
-  const totalRegistrants = (db.prepare('SELECT COUNT(*) as c FROM registrants').get() as any).c;
-  const todayRegistrants = (db.prepare("SELECT COUNT(*) as c FROM registrants WHERE date(registered_at) = date('now')").get() as any).c;
-  const totalParticipants = (db.prepare('SELECT COUNT(DISTINCT registrant_id) as c FROM competition_sessions').get() as any).c;
-  const finishedParticipants = (db.prepare("SELECT COUNT(*) as c FROM competition_sessions WHERE status = 'finished'").get() as any).c;
-  const presentCount = (db.prepare('SELECT COUNT(*) as c FROM registrants WHERE present = 1').get() as any).c;
+  const totalRegistrants = store.registrants.length;
+  const today = todayDate();
+  const todayRegistrants = store.registrants.filter(r => r.registered_at.slice(0, 10) === today).length;
+  const totalParticipants = new Set(store.competition_sessions.map(s => s.registrant_id)).size;
+  const finishedParticipants = store.competition_sessions.filter(s => s.status === 'finished').length;
+  const presentCount = store.registrants.filter(r => r.present === 1).length;
 
-  const settings = db.prepare('SELECT * FROM settings WHERE id = 1').get() as any;
-  const minScore = settings.min_passing_score || 60;
-  const eligibleCount = (db.prepare('SELECT COUNT(*) as c FROM competition_sessions WHERE status = ? AND score >= ?').get('finished', minScore) as any).c;
+  const minScore = store.settings.min_passing_score || 60;
+  const eligibleCount = store.competition_sessions.filter(s => s.status === 'finished' && s.score >= minScore).length;
 
-  const winnerCount = (db.prepare('SELECT COUNT(*) as c FROM winners').get() as any).c;
+  const winnerCount = store.winners.length;
 
-  const recentRegistrants = db.prepare('SELECT first_name, last_name, mobile, registered_at FROM registrants ORDER BY id DESC LIMIT 5').all();
-  const recentWinners = db.prepare(`
-    SELECT w.rank, w.prize_title, w.drawn_at, r.first_name, r.last_name, r.mobile
-    FROM winners w JOIN registrants r ON w.registrant_id = r.id ORDER BY w.id DESC LIMIT 5
-  `).all();
+  const recentRegistrants = [...store.registrants]
+    .sort((a, b) => b.id - a.id)
+    .slice(0, 5)
+    .map(({ first_name, last_name, mobile, organization, registered_at }) => ({
+      first_name, last_name, mobile, organization, registered_at
+    }));
+
+  const recentWinners = [...store.winners]
+    .sort((a, b) => b.id - a.id)
+    .slice(0, 5)
+    .map(w => {
+      const r = store.registrants.find(reg => reg.id === w.registrant_id);
+      return {
+        rank: w.rank,
+        prize_title: w.prize_title,
+        drawn_at: w.drawn_at,
+        first_name: r?.first_name ?? '',
+        last_name: r?.last_name ?? '',
+        mobile: r?.mobile ?? ''
+      };
+    });
 
   res.json({
     totalRegistrants,
@@ -455,31 +593,40 @@ app.get('/api/admin/stats', (req, res) => {
 
 // Admin Registrants List
 app.get('/api/admin/registrants', (req, res) => {
-  const registrants = db.prepare('SELECT * FROM registrants ORDER BY id DESC').all();
+  const registrants = [...store.registrants].sort((a, b) => b.id - a.id);
   res.json(registrants);
 });
 
 // Delete Registrant
 app.delete('/api/admin/registrants/:id', (req, res) => {
-  const { id } = req.params;
-  db.prepare('DELETE FROM registrants WHERE id = ?').run(id);
-  db.prepare('INSERT INTO audit_logs (action, details) VALUES (?, ?)').run('DELETE_REGISTRANT', `حذف کاربر شماره ${id}`);
+  const id = Number(req.params.id);
+  store.registrants = store.registrants.filter(r => r.id !== id);
+  const removedSessionIds = new Set(
+    store.competition_sessions.filter(s => s.registrant_id === id).map(s => s.id)
+  );
+  store.competition_sessions = store.competition_sessions.filter(s => s.registrant_id !== id);
+  store.competition_answers = store.competition_answers.filter(a => !removedSessionIds.has(a.session_id));
+  store.winners = store.winners.filter(w => w.registrant_id !== id);
+  addAuditLog('DELETE_REGISTRANT', `حذف کاربر شماره ${req.params.id}`);
   res.json({ success: true });
 });
 
 // Toggle Present Status
 app.patch('/api/admin/registrants/:id/present', (req, res) => {
-  const { id } = req.params;
+  const id = Number(req.params.id);
   const { present } = req.body;
-  db.prepare('UPDATE registrants SET present = ? WHERE id = ?').run(present ? 1 : 0, id);
+  const reg = store.registrants.find(r => r.id === id);
+  if (reg) {
+    reg.present = present ? 1 : 0;
+  }
   res.json({ success: true });
 });
 
 // Questions Management (Admin)
 app.get('/api/admin/questions', (req, res) => {
-  const questions = db.prepare('SELECT * FROM questions ORDER BY order_index ASC, id ASC').all() as any[];
+  const questions = [...store.questions].sort((a, b) => a.order_index - b.order_index || a.id - b.id);
   const parsed = questions.map(q => {
-    let parsedOpts = [];
+    let parsedOpts: any[] = [];
     try {
       parsedOpts = typeof q.options === 'string' ? JSON.parse(q.options) : (q.options || []);
     } catch {
@@ -493,63 +640,80 @@ app.get('/api/admin/questions', (req, res) => {
 app.post('/api/admin/questions', (req, res) => {
   const { text, type, options, correct_answer, points, time_limit, order_index } = req.body;
   const optionsStr = typeof options === 'string' ? options : JSON.stringify(options || []);
-  const info = db.prepare(`
-    INSERT INTO questions (text, type, options, correct_answer, points, time_limit, order_index)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(text, type || 'multiple_choice', optionsStr, correct_answer, points || 10, time_limit || 30, order_index || 0);
+  const newQuestion: Question = {
+    id: seq.questions++,
+    text,
+    type: type || 'multiple_choice',
+    options: optionsStr,
+    correct_answer,
+    points: points || 10,
+    time_limit: time_limit || 30,
+    order_index: order_index || 0,
+    active: 1
+  };
+  store.questions.push(newQuestion);
 
-  res.json({ success: true, id: info.lastInsertRowid });
+  res.json({ success: true, id: newQuestion.id });
 });
 
 app.put('/api/admin/questions/:id', (req, res) => {
-  const { id } = req.params;
+  const id = Number(req.params.id);
   const { text, type, options, correct_answer, points, time_limit, order_index, active } = req.body;
-  const optionsStr = options !== undefined ? (typeof options === 'string' ? options : JSON.stringify(options)) : null;
-  db.prepare(`
-    UPDATE questions SET
-      text = COALESCE(?, text),
-      type = COALESCE(?, type),
-      options = COALESCE(?, options),
-      correct_answer = COALESCE(?, correct_answer),
-      points = COALESCE(?, points),
-      time_limit = COALESCE(?, time_limit),
-      order_index = COALESCE(?, order_index),
-      active = COALESCE(?, active)
-    WHERE id = ?
-  `).run(text, type, optionsStr, correct_answer, points, time_limit, order_index, active, id);
+  const q = store.questions.find(item => item.id === id);
+  if (q) {
+    const coalesce = <T,>(nextVal: T | null | undefined, prevVal: T): T =>
+      nextVal !== undefined && nextVal !== null ? nextVal : prevVal;
+    const optionsStr = options !== undefined ? (typeof options === 'string' ? options : JSON.stringify(options)) : null;
+
+    q.text = coalesce(text, q.text);
+    q.type = coalesce(type, q.type);
+    q.options = coalesce(optionsStr, q.options);
+    q.correct_answer = coalesce(correct_answer, q.correct_answer);
+    q.points = coalesce(points, q.points);
+    q.time_limit = coalesce(time_limit, q.time_limit);
+    q.order_index = coalesce(order_index, q.order_index);
+    q.active = coalesce(active, q.active);
+  }
 
   res.json({ success: true });
 });
 
 app.delete('/api/admin/questions/:id', (req, res) => {
-  const { id } = req.params;
-  db.prepare('DELETE FROM questions WHERE id = ?').run(id);
+  const id = Number(req.params.id);
+  store.questions = store.questions.filter(q => q.id !== id);
+  store.competition_answers = store.competition_answers.filter(a => a.question_id !== id);
   res.json({ success: true });
 });
 
 // Competition Auth (User enters mobile or national ID or token)
 app.post('/api/competition/auth', (req, res) => {
-  const { query } = req.body; // mobile or national_id or token
+  const { query } = req.body;
   if (!query) {
     return res.status(400).json({ error: 'لطفاً شماره موبایل، کد ملی یا توکن بلیت را وارد کنید.' });
   }
 
-  const registrant = db.prepare(`
-    SELECT * FROM registrants WHERE mobile = ? OR national_id = ? OR token = ?
-  `).get(query.trim(), query.trim(), query.trim()) as any;
+  const trimmed = String(query).trim();
+  const registrant = store.registrants.find(
+    r => r.mobile === trimmed || r.national_id === trimmed || r.token === trimmed
+  );
 
   if (!registrant) {
     return res.status(404).json({ error: 'کاربری با این مشخصات یافت نشد. لطفاً ابتدا ثبت‌نام کنید.' });
   }
 
-  // Check if competition is active
-  const settings = db.prepare('SELECT * FROM settings WHERE id = 1') as any;
-
-  // Find or create session
-  let session = db.prepare('SELECT * FROM competition_sessions WHERE registrant_id = ?').get(registrant.id) as any;
+  let session = store.competition_sessions.find(s => s.registrant_id === registrant.id);
   if (!session) {
-    const info = db.prepare("INSERT INTO competition_sessions (registrant_id, status) VALUES (?, 'waiting')").run(registrant.id);
-    session = db.prepare('SELECT * FROM competition_sessions WHERE id = ?').get(info.lastInsertRowid);
+    session = {
+      id: seq.competition_sessions++,
+      registrant_id: registrant.id,
+      started_at: nowIso(),
+      finished_at: null,
+      score: 0,
+      correct_count: 0,
+      incorrect_count: 0,
+      status: 'waiting'
+    };
+    store.competition_sessions.push(session);
   }
 
   res.json({
@@ -561,25 +725,31 @@ app.post('/api/competition/auth', (req, res) => {
 
 // Get Competition Status & Questions
 app.get('/api/competition/status', (req, res) => {
-  const settings = db.prepare('SELECT * FROM settings WHERE id = 1').get() as any;
-  const questions = db.prepare('SELECT id, text, type, options, points, time_limit, order_index FROM questions WHERE active = 1 ORDER BY order_index ASC').all();
+  const activeQuestions = store.questions
+    .filter(q => q.active === 1)
+    .sort((a, b) => a.order_index - b.order_index);
 
-  // Parse options JSON
-  const parsedQuestions = questions.map((q: any) => ({
-    ...q,
-    options: JSON.parse(q.options)
+  const parsedQuestions = activeQuestions.map(q => ({
+    id: q.id,
+    text: q.text,
+    type: q.type,
+    options: JSON.parse(q.options),
+    points: q.points,
+    time_limit: q.time_limit,
+    order_index: q.order_index
   }));
 
   res.json({
-    settings,
+    settings: store.settings,
     questions: parsedQuestions
   });
 });
 
 // Start Competition (Admin)
 app.post('/api/admin/competition/start', (req, res) => {
-  db.prepare("UPDATE settings SET competition_status = 'running', competition_active = 1 WHERE id = 1").run();
-  db.prepare('INSERT INTO audit_logs (action, details) VALUES (?, ?)').run('START_COMPETITION', 'مسابقه آنلاین توسط ادمین آغاز شد');
+  store.settings.competition_status = 'running';
+  store.settings.competition_active = 1;
+  addAuditLog('START_COMPETITION', 'مسابقه آنلاین توسط ادمین آغاز شد');
 
   io.emit('competition_status_changed', { status: 'running', active: 1 });
   res.json({ success: true, message: 'مسابقه آغاز شد.' });
@@ -587,12 +757,16 @@ app.post('/api/admin/competition/start', (req, res) => {
 
 // Finish Competition (Admin)
 app.post('/api/admin/competition/finish', (req, res) => {
-  db.prepare("UPDATE settings SET competition_status = 'finished' WHERE id = 1").run();
+  store.settings.competition_status = 'finished';
 
-  // Finalize all active sessions
-  db.prepare("UPDATE competition_sessions SET status = 'finished', finished_at = CURRENT_TIMESTAMP WHERE status = 'in_progress'").run();
+  for (const s of store.competition_sessions) {
+    if (s.status === 'in_progress') {
+      s.status = 'finished';
+      s.finished_at = nowIso();
+    }
+  }
 
-  db.prepare('INSERT INTO audit_logs (action, details) VALUES (?, ?)').run('FINISH_COMPETITION', 'مسابقه آنلاین پایان یافت');
+  addAuditLog('FINISH_COMPETITION', 'مسابقه آنلاین پایان یافت');
 
   io.emit('competition_status_changed', { status: 'finished' });
   res.json({ success: true, message: 'مسابقه پایان یافت.' });
@@ -605,46 +779,53 @@ app.post('/api/competition/answer', (req, res) => {
     return res.status(400).json({ error: 'اطلاعات ناقص است.' });
   }
 
-  const session = db.prepare('SELECT * FROM competition_sessions WHERE id = ?').get(session_id) as any;
+  const sessionIdNum = Number(session_id);
+  const questionIdNum = Number(question_id);
+
+  const session = store.competition_sessions.find(s => s.id === sessionIdNum);
   if (!session || session.status === 'finished') {
     return res.status(400).json({ error: 'این نشست مسابقه پایان یافته است.' });
   }
 
-  const question = db.prepare('SELECT * FROM questions WHERE id = ?').get(question_id) as any;
+  const question = store.questions.find(q => q.id === questionIdNum);
   if (!question) {
     return res.status(404).json({ error: 'سؤال یافت نشد.' });
   }
 
-  const isCorrect = question.correct_answer.trim() === selected_answer.trim() ? 1 : 0;
+  const isCorrect = question.correct_answer.trim() === String(selected_answer).trim() ? 1 : 0;
 
-  // Upsert answer
-  const existingAnswer = db.prepare('SELECT id FROM competition_answers WHERE session_id = ? AND question_id = ?').get(session_id, question_id) as any;
+  const existingAnswer = store.competition_answers.find(
+    a => a.session_id === sessionIdNum && a.question_id === questionIdNum
+  );
   if (existingAnswer) {
-    db.prepare('UPDATE competition_answers SET selected_answer = ?, is_correct = ? WHERE id = ?').run(selected_answer, isCorrect, existingAnswer.id);
+    existingAnswer.selected_answer = String(selected_answer);
+    existingAnswer.is_correct = isCorrect;
   } else {
-    db.prepare(`
-      INSERT INTO competition_answers (session_id, question_id, selected_answer, is_correct)
-      VALUES (?, ?, ?, ?)
-    `).run(session_id, question_id, selected_answer, isCorrect);
+    store.competition_answers.push({
+      id: seq.competition_answers++,
+      session_id: sessionIdNum,
+      question_id: questionIdNum,
+      selected_answer: String(selected_answer),
+      is_correct: isCorrect,
+      answered_at: nowIso()
+    });
   }
 
   // Recalculate session score & correct count
-  const stats = db.prepare(`
-    SELECT 
-      SUM(CASE WHEN ca.is_correct = 1 THEN q.points ELSE 0 END) as total_score,
-      SUM(ca.is_correct) as correct_cnt,
-      COUNT(ca.id) as answered_cnt
-    FROM competition_answers ca
-    JOIN questions q ON ca.question_id = q.id
-    WHERE ca.session_id = ?
-  `).get(session_id) as any;
+  let score = 0;
+  let correctCount = 0;
+  for (const a of store.competition_answers) {
+    if (a.session_id === sessionIdNum) {
+      const q = store.questions.find(item => item.id === a.question_id);
+      if (q && a.is_correct === 1) {
+        score += q.points;
+        correctCount += 1;
+      }
+    }
+  }
 
-  const score = stats.total_score || 0;
-  const correctCount = stats.correct_cnt || 0;
-
-  db.prepare(`
-    UPDATE competition_sessions SET score = ?, correct_count = ? WHERE id = ?
-  `).run(score, correctCount, session_id);
+  session.score = score;
+  session.correct_count = correctCount;
 
   res.json({
     success: true,
@@ -655,42 +836,47 @@ app.post('/api/competition/answer', (req, res) => {
 
 // Finish User Session
 app.post('/api/competition/submit-session', (req, res) => {
-  const { session_id } = req.body;
-  const session = db.prepare('SELECT * FROM competition_sessions WHERE id = ?').get(session_id) as any;
+  const sessionIdNum = Number(req.body.session_id);
+  const session = store.competition_sessions.find(s => s.id === sessionIdNum);
   if (!session) return res.status(404).json({ error: 'نشست یافت نشد.' });
 
-  db.prepare("UPDATE competition_sessions SET status = 'finished', finished_at = CURRENT_TIMESTAMP WHERE id = ?").run(session_id);
+  session.status = 'finished';
+  session.finished_at = nowIso();
 
-  const updatedSession = db.prepare('SELECT * FROM competition_sessions WHERE id = ?').get(session_id);
-  res.json({ success: true, session: updatedSession });
+  res.json({ success: true, session });
 });
 
 // Get Session Result & Answers Breakdown
 app.get('/api/competition/result/:sessionId', (req, res) => {
-  const { sessionId } = req.params;
-  const session = db.prepare(`
-    SELECT s.*, r.first_name, r.last_name, r.mobile
-    FROM competition_sessions s
-    JOIN registrants r ON s.registrant_id = r.id
-    WHERE s.id = ?
-  `).get(sessionId) as any;
-
+  const sessionIdNum = Number(req.params.sessionId);
+  const session = store.competition_sessions.find(s => s.id === sessionIdNum);
   if (!session) return res.status(404).json({ error: 'نتیجه یافت نشد.' });
 
-  const answers = db.prepare(`
-    SELECT ca.*, q.text as question_text, q.options, q.correct_answer, q.points
-    FROM competition_answers ca
-    JOIN questions q ON ca.question_id = q.id
-    WHERE ca.session_id = ?
-  `).all(sessionId).map((a: any) => ({
-    ...a,
-    options: JSON.parse(a.options)
-  }));
+  const reg = store.registrants.find(r => r.id === session.registrant_id);
+  const sessionWithUser = {
+    ...session,
+    first_name: reg?.first_name ?? '',
+    last_name: reg?.last_name ?? '',
+    mobile: reg?.mobile ?? ''
+  };
 
-  const totalQuestions = (db.prepare('SELECT COUNT(*) as c FROM questions WHERE active = 1').get() as any).c;
+  const answers = store.competition_answers
+    .filter(a => a.session_id === sessionIdNum)
+    .map(a => {
+      const q = store.questions.find(item => item.id === a.question_id);
+      return {
+        ...a,
+        question_text: q?.text ?? '',
+        options: q ? JSON.parse(q.options) : [],
+        correct_answer: q?.correct_answer ?? '',
+        points: q?.points ?? 0
+      };
+    });
+
+  const totalQuestions = store.questions.filter(q => q.active === 1).length;
 
   res.json({
-    session,
+    session: sessionWithUser,
     answers,
     totalQuestions
   });
@@ -698,53 +884,72 @@ app.get('/api/competition/result/:sessionId', (req, res) => {
 
 // Admin Participants List
 app.get('/api/admin/participants', (req, res) => {
-  const participants = db.prepare(`
-    SELECT s.*, r.first_name, r.last_name, r.mobile, r.national_id
-    FROM competition_sessions s
-    JOIN registrants r ON s.registrant_id = r.id
-    ORDER BY s.score DESC, s.id ASC
-  `).all();
+  const participants = store.competition_sessions
+    .map(s => {
+      const r = store.registrants.find(reg => reg.id === s.registrant_id);
+      return {
+        ...s,
+        first_name: r?.first_name ?? '',
+        last_name: r?.last_name ?? '',
+        mobile: r?.mobile ?? '',
+        national_id: r?.national_id ?? ''
+      };
+    })
+    .sort((a, b) => b.score - a.score || a.id - b.id);
   res.json(participants);
 });
 
 // Lucky Draw APIs
 app.post('/api/admin/draw/activate', (req, res) => {
   const { active } = req.body;
-  db.prepare('UPDATE settings SET draw_active = ? WHERE id = 1').run(active ? 1 : 0);
-  io.emit('draw_status_changed', { draw_active: active ? 1 : 0 });
+  store.settings.draw_active = active ? 1 : 0;
+  io.emit('draw_status_changed', { draw_active: store.settings.draw_active });
   res.json({ success: true });
 });
 
 // Get Eligible Participants for Lucky Draw
 app.get('/api/admin/draw/eligible', (req, res) => {
-  const settings = db.prepare('SELECT * FROM settings WHERE id = 1') as any;
-  const minScore = settings.min_passing_score || 60;
+  const minScore = store.settings.min_passing_score || 60;
+  const winnerIds = new Set(store.winners.map(w => w.registrant_id));
 
-  const eligible = db.prepare(`
-    SELECT s.score, s.correct_count, r.id as registrant_id, r.first_name, r.last_name, r.mobile
-    FROM competition_sessions s
-    JOIN registrants r ON s.registrant_id = r.id
-    WHERE s.score >= ? 
-      AND r.id NOT IN (SELECT registrant_id FROM winners)
-    ORDER BY s.score DESC
-  `).all(minScore);
+  const eligible = store.competition_sessions
+    .filter(s => s.score >= minScore && !winnerIds.has(s.registrant_id))
+    .map(s => {
+      const r = store.registrants.find(reg => reg.id === s.registrant_id);
+      return {
+        score: s.score,
+        correct_count: s.correct_count,
+        registrant_id: r?.id ?? s.registrant_id,
+        first_name: r?.first_name ?? '',
+        last_name: r?.last_name ?? '',
+        mobile: r?.mobile ?? ''
+      };
+    })
+    .sort((a, b) => b.score - a.score);
 
   res.json(eligible);
 });
 
 // Draw Next Winner (Secure server-side random selection with 11-digit mobile wheel)
 app.post('/api/admin/draw/winner', (req, res) => {
-  const settings = db.prepare('SELECT * FROM settings WHERE id = 1') as any;
-  const minScore = settings.min_passing_score || 0;
+  const minScore = store.settings.min_passing_score || 0;
+  const winnerIds = new Set(store.winners.map(w => w.registrant_id));
 
-  // Get eligible participants not yet won
-  const eligible = db.prepare(`
-    SELECT s.score, r.id as registrant_id, r.first_name, r.last_name, r.mobile
-    FROM competition_sessions s
-    JOIN registrants r ON s.registrant_id = r.id
-    WHERE s.score >= ?
-      AND r.id NOT IN (SELECT registrant_id FROM winners)
-  `).all(minScore) as any[];
+  const eligible = store.competition_sessions
+    .filter(s => s.score >= minScore && !winnerIds.has(s.registrant_id))
+    .map(s => {
+      const r = store.registrants.find(reg => reg.id === s.registrant_id);
+      return r
+        ? {
+            score: s.score,
+            registrant_id: r.id,
+            first_name: r.first_name,
+            last_name: r.last_name,
+            mobile: r.mobile
+          }
+        : null;
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null);
 
   if (eligible.length === 0) {
     return res.status(400).json({ error: 'هیچ فرد واجد شرایطی برای قرعه‌کشی باقی نمانده است.' });
@@ -754,18 +959,19 @@ app.post('/api/admin/draw/winner', (req, res) => {
   const randomIndex = crypto.randomInt(0, eligible.length);
   const winner = eligible[randomIndex];
 
-  // Get current winner rank
-  const rankCount = (db.prepare('SELECT COUNT(*) as c FROM winners').get() as any).c + 1;
+  const rankCount = store.winners.length + 1;
   const prizeTitle = `برنده جایزه شماره ${rankCount} هفته امنیت سایبری`;
 
-  db.prepare(`
-    INSERT INTO winners (registrant_id, rank, prize_title)
-    VALUES (?, ?, ?)
-  `).run(winner.registrant_id, rankCount, prizeTitle);
+  store.winners.push({
+    id: seq.winners++,
+    registrant_id: winner.registrant_id,
+    rank: rankCount,
+    drawn_at: nowIso(),
+    prize_title: prizeTitle
+  });
 
-  db.prepare('INSERT INTO audit_logs (action, details) VALUES (?, ?)').run('DRAW_WINNER', `انتخاب برنده: ${winner.first_name} ${winner.last_name} (${winner.mobile}) - رتبه ${rankCount}`);
+  addAuditLog('DRAW_WINNER', `انتخاب برنده: ${winner.first_name} ${winner.last_name} (${winner.mobile}) - رتبه ${rankCount}`);
 
-  // Broadcast winner & mobile number digits for animated wheel
   io.emit('winner_selected', {
     winner: {
       registrant_id: winner.registrant_id,
@@ -788,46 +994,55 @@ app.post('/api/admin/draw/winner', (req, res) => {
 });
 
 app.get('/api/draw/winners', (req, res) => {
-  const winners = db.prepare(`
-    SELECT w.*, r.first_name, r.last_name, r.mobile
-    FROM winners w
-    JOIN registrants r ON w.registrant_id = r.id
-    ORDER BY w.rank ASC
-  `).all();
+  const winners = [...store.winners]
+    .sort((a, b) => a.rank - b.rank)
+    .map(w => {
+      const r = store.registrants.find(reg => reg.id === w.registrant_id);
+      return {
+        ...w,
+        first_name: r?.first_name ?? '',
+        last_name: r?.last_name ?? '',
+        mobile: r?.mobile ?? ''
+      };
+    });
   res.json(winners);
 });
 
-// Database Backup API
+// Database Backup API (exports current in-memory store as JSON)
 app.get('/api/admin/backup', (req, res) => {
-  if (fs.existsSync(dbPath)) {
-    res.download(dbPath, 'cyber_event_backup.sqlite');
-  } else {
-    res.status(404).json({ error: 'فایل دیتابیس یافت نشد.' });
-  }
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Content-Disposition', 'attachment; filename="cyber_event_backup.json"');
+  res.send(JSON.stringify(store, null, 2));
 });
 
 // Vite Middleware Integration for Development / Production
-const isProduction = process.env.NODE_ENV === 'production';
+async function startServer() {
+  const isProduction = process.env.NODE_ENV === 'production';
 
-if (!isProduction) {
-  import('vite').then(async ({ createServer: createViteServer }) => {
+  if (!isProduction) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa'
     });
     app.use(vite.middlewares);
-  });
-} else {
-  const distPath = path.resolve(__dirname, 'dist');
-  if (fs.existsSync(distPath)) {
-    app.use(express.static(distPath));
-    app.get('*', (req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
+  } else {
+    const distPath = path.resolve(__dirname, 'dist');
+    if (fs.existsSync(distPath)) {
+      app.use(express.static(distPath));
+      app.get('*', (req, res) => {
+        res.sendFile(path.join(distPath, 'index.html'));
+      });
+    }
   }
+
+  const PORT = 3000;
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`Server running on http://0.0.0.0:${PORT}`);
+  });
 }
 
-const PORT = 3000;
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`Server running on http://0.0.0.0:${PORT}`);
+startServer().catch(err => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
 });

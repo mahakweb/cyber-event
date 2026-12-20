@@ -5,13 +5,35 @@ import { TicketView } from './pages/TicketView';
 import { CompetitionPage } from './pages/CompetitionPage';
 import { DrawPage } from './pages/DrawPage';
 import { AdminPanel } from './pages/AdminPanel';
-import { api } from './services/api';
+import { api, socket } from './services/api';
 import { EventSettings } from './types';
-import { Ticket, Shield } from 'lucide-react';
+import { SolarIcon } from './components/SolarIcon';
+
+function parseRouteFromPath(pathname: string): { route: string; param: string | null } {
+  const clean = pathname.replace(/\/+$/, '') || '/';
+  if (clean === '/' || clean === '/home') return { route: 'home', param: null };
+  if (clean === '/admin') return { route: 'admin', param: null };
+  if (clean === '/competition') return { route: 'competition', param: null };
+  if (clean === '/draw') return { route: 'draw', param: null };
+  if (clean === '/ticket-search') return { route: 'ticket-search', param: null };
+  if (clean.startsWith('/ticket/')) {
+    const tokenPart = clean.slice('/ticket/'.length).split('/')[0];
+    if (tokenPart) return { route: 'ticket-view', param: tokenPart };
+  }
+  return { route: 'home', param: null };
+}
+
+function routeToPath(route: string, param?: string): string {
+  if (route === 'home') return '/';
+  if (route.startsWith('ticket/')) return `/${route}`;
+  if (route === 'ticket-view' && param) return `/ticket/${param}`;
+  return `/${route}`;
+}
 
 export default function App() {
-  const [currentRoute, setCurrentRoute] = useState<string>('home');
-  const [routeParam, setRouteParam] = useState<string | null>(null);
+  const initialRoute = parseRouteFromPath(window.location.pathname);
+  const [currentRoute, setCurrentRoute] = useState<string>(initialRoute.route);
+  const [routeParam, setRouteParam] = useState<string | null>(initialRoute.param);
   const [settings, setSettings] = useState<EventSettings | null>(null);
   const [isAdminLoggedIn, setIsAdminLoggedIn] = useState<boolean>(false);
   const [searchTokenInput, setSearchTokenInput] = useState<string>('');
@@ -30,27 +52,54 @@ export default function App() {
     if (savedToken) {
       setIsAdminLoggedIn(true);
     }
+
+    const handleSettingsUpdated = (updated: EventSettings) => {
+      setSettings(updated);
+    };
+    const handlePopState = () => {
+      const next = parseRouteFromPath(window.location.pathname);
+      setCurrentRoute(next.route);
+      setRouteParam(next.param);
+    };
+
+    socket.on('settings_updated', handleSettingsUpdated);
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      socket.off('settings_updated', handleSettingsUpdated);
+      window.removeEventListener('popstate', handlePopState);
+    };
   }, []);
 
   useEffect(() => {
     localStorage.setItem('cyber_theme', theme);
     const root = document.documentElement;
-    if (theme === 'dark') {
-      root.classList.add('dark');
-    } else if (theme === 'light') {
-      root.classList.remove('dark');
-    } else {
-      // system
-      const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-      if (prefersDark) {
-        root.classList.add('dark');
-      } else {
-        root.classList.remove('dark');
-      }
+    const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
+
+    const applyTheme = () => {
+      const isDark = theme === 'dark' || (theme === 'system' && mediaQuery.matches);
+      root.classList.toggle('dark', isDark);
+      root.style.colorScheme = isDark ? 'dark' : 'light';
+    };
+
+    applyTheme();
+    if (theme === 'system') {
+      mediaQuery.addEventListener('change', applyTheme);
+      return () => mediaQuery.removeEventListener('change', applyTheme);
     }
   }, [theme]);
 
+  useEffect(() => {
+    if (settings?.site_title) {
+      document.title = settings.site_title;
+    }
+  }, [settings?.site_title]);
+
   const navigate = (route: string, param?: string) => {
+    const nextPath = routeToPath(route, param);
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath);
+    }
+
     if (route.startsWith('ticket/')) {
       const tokenPart = route.split('/')[1];
       setCurrentRoute('ticket-view');
@@ -81,7 +130,14 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col selection:bg-cyan-500 selection:text-white font-['Vazirmatn'] transition-colors">
+    <div className="min-h-screen flex flex-col font-['Vazirmatn'] transition-colors relative overflow-x-clip bg-gradient-to-br from-[#fdf2f5] via-[#fff7ef] to-[#eef1ff] dark:from-[#0a0e1a] dark:via-[#111328] dark:to-[#0c101d] text-slate-900 dark:text-slate-100 selection:bg-rose-500 selection:text-white print:bg-white">
+      {/* Subtle decorative ambient aura across all pages */}
+      <div className="pointer-events-none fixed inset-0 -z-0 overflow-hidden print:hidden" aria-hidden="true">
+        <div className="absolute -top-24 -end-24 w-[420px] h-[420px] rounded-full bg-rose-200/45 dark:bg-rose-600/15 blur-3xl" />
+        <div className="absolute -bottom-32 -start-24 w-[460px] h-[460px] rounded-full bg-indigo-200/45 dark:bg-indigo-600/15 blur-3xl" />
+        <div className="absolute top-1/3 start-1/3 w-[340px] h-[340px] rounded-full bg-amber-100/50 dark:bg-amber-500/8 blur-3xl" />
+      </div>
+
       <Navbar
         currentRoute={currentRoute}
         navigate={navigate}
@@ -91,7 +147,7 @@ export default function App() {
         setTheme={setTheme}
       />
 
-      <main className="flex-grow">
+      <main className="flex-grow relative flex flex-col">
         {currentRoute === 'home' && (
           <HomeRegister
             settings={settings}
@@ -100,29 +156,38 @@ export default function App() {
         )}
 
         {currentRoute === 'ticket-search' && (
-          <div className="max-w-md mx-auto px-4 py-20 text-center">
-            <div className="w-16 h-16 bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 rounded-full flex items-center justify-center mx-auto mb-6 border border-cyan-500/20">
-              <Ticket className="w-8 h-8" />
+          <div className="flex-grow flex items-center justify-center px-3 sm:px-6 py-10 sm:py-16">
+            <div className="w-full max-w-md bg-white/95 dark:bg-[#111629]/92 backdrop-blur-xl rounded-[2rem] sm:rounded-[2.5rem] border border-white dark:border-white/10 shadow-[0_24px_70px_-24px_rgba(15,23,42,0.12)] dark:shadow-[0_28px_80px_-24px_rgba(0,0,0,0.75)] p-7 sm:p-10 text-center transition-colors">
+              <div className="w-16 h-16 bg-gradient-to-br from-rose-500/15 to-orange-400/15 text-[#e14974] dark:text-rose-400 rounded-2xl flex items-center justify-center mx-auto mb-6">
+                <SolarIcon name="ticket" className="w-8 h-8" />
+              </div>
+              {settings?.ticket_search_title?.trim() && (
+                <h2 className="text-2xl font-black text-slate-900 dark:text-white mb-2.5 [text-wrap:balance]">
+                  {settings.ticket_search_title.trim()}
+                </h2>
+              )}
+              {settings?.ticket_search_description?.trim() && (
+                <p className="text-slate-600 dark:text-slate-300 text-sm mb-8 leading-relaxed">
+                  {settings.ticket_search_description.trim()}
+                </p>
+              )}
+              <form onSubmit={handleSearchTicketSubmit} className="space-y-4">
+                <input
+                  type="text"
+                  value={searchTokenInput}
+                  onChange={(e) => setSearchTokenInput(e.target.value)}
+                  placeholder="کد پیگیری بلیت"
+                  className="w-full bg-slate-50/90 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-700/80 rounded-2xl px-4 py-3.5 text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 text-center text-sm tabular-nums focus:outline-none focus:border-rose-400 focus:ring-4 focus:ring-rose-500/10 transition-all"
+                  required
+                />
+                <button
+                  type="submit"
+                  className="w-full bg-gradient-to-l from-[#e14974] via-[#f0606b] to-[#f4824f] text-white font-bold py-3.5 rounded-full transition-all shadow-[0_12px_28px_-8px_rgba(240,96,107,0.58)] hover:shadow-[0_16px_36px_-8px_rgba(240,96,107,0.75)] hover:-translate-y-0.5 active:translate-y-0 text-sm cursor-pointer min-h-[48px]"
+                >
+                  {settings?.ticket_search_button_text?.trim() || 'جستجوی بلیت'}
+                </button>
+              </form>
             </div>
-            <h2 className="text-2xl font-bold text-slate-900 dark:text-white mb-2">پیگیری بلیت دیجیتال</h2>
-            <p className="text-slate-600 dark:text-slate-400 text-sm mb-8">
-              کد پیگیری یا توکن اختصاصی بلیت خود را وارد کنید تا بلیت شما نمایش داده شود.
-            </p>
-            <form onSubmit={handleSearchTicketSubmit} className="space-y-4">
-              <input
-                type="text"
-                value={searchTokenInput}
-                onChange={(e) => setSearchTokenInput(e.target.value)}
-                className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-xl px-4 py-3 text-slate-900 dark:text-white text-center text-sm focus:outline-none focus:border-cyan-500 transition-all"
-                required
-              />
-              <button
-                type="submit"
-                className="w-full bg-cyan-600 hover:bg-cyan-500 text-white font-bold py-3.5 rounded-xl transition-all shadow-lg shadow-cyan-600/30 text-sm"
-              >
-                جستجوی بلیت
-              </button>
-            </form>
           </div>
         )}
 
@@ -147,16 +212,6 @@ export default function App() {
           />
         )}
       </main>
-
-      <footer className="bg-white dark:bg-slate-900/50 border-t border-slate-200 dark:border-slate-900 py-8 text-center text-xs text-slate-500 transition-colors">
-        <div className="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="flex items-center space-x-2 space-x-reverse">
-            <Shield className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
-            <span>سامانه جامع هفته امنیت سایبری - تمامی حقوق محفوظ است.</span>
-          </div>
-          <div>طراحی‌شده با معماری مدرن فرانت‌اند و Node.js + SQLite</div>
-        </div>
-      </footer>
     </div>
   );
 }

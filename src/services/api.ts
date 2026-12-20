@@ -14,7 +14,7 @@ export const api = {
     });
     return res.data;
   },
-  registerUser: async (data: { first_name: string; last_name: string; mobile: string; national_id: string }) => {
+  registerUser: async (data: { first_name: string; last_name: string; mobile: string; national_id: string; organization: string }) => {
     const res = await axios.post('/api/register', data);
     return res.data;
   },
