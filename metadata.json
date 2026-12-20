@@ -1,0 +1,6 @@
+{
+  "name": "سامانه جامع هفته امنیت سایبری",
+  "description": "سامانه ثبت‌نام، مسابقه آنلاین و قرعه‌کشی زنده هفته امنیت سایبری",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
