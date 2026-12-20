@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import { createServer } from 'http';
 import { Server } from 'socket.io';
@@ -10,8 +11,12 @@ import QRCode from 'qrcode';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// In-memory data store replacing native better-sqlite3 for container compatibility.
-// Note: Data is ephemeral and resets when the server restarts.
+// Persistent atomic JSON store — zero native C++ build issues across containers & Ubuntu.
+// Set DB_FILE in .env (e.g. DB_FILE=/var/lib/cyber-event/database.json) to store data outside the Git repo.
+const DB_FILE = process.env.DB_FILE
+  ? path.resolve(process.env.DB_FILE)
+  : path.join(__dirname, 'data', 'database.json');
+
 interface EventSettings {
   id: number;
   site_title: string;
@@ -187,6 +192,129 @@ const seq = {
   audit_logs: 1
 };
 
+function recomputeSequences() {
+  const maxId = (arr: { id?: number }[]) =>
+    arr.reduce((m, item) => (typeof item?.id === 'number' && item.id > m ? item.id : m), 0);
+
+  seq.admin_users = maxId(store.admin_users) + 1;
+  seq.registrants = maxId(store.registrants) + 1;
+  seq.questions = maxId(store.questions) + 1;
+  seq.competition_sessions = maxId(store.competition_sessions) + 1;
+  seq.competition_answers = maxId(store.competition_answers) + 1;
+  seq.winners = maxId(store.winners) + 1;
+  seq.audit_logs = maxId(store.audit_logs) + 1;
+}
+
+function buildBackupPayload() {
+  return {
+    version: 1,
+    exported_at: nowIso(),
+    seq: { ...seq },
+    data: {
+      settings: store.settings,
+      admin_users: store.admin_users,
+      registrants: store.registrants,
+      questions: store.questions,
+      competition_sessions: store.competition_sessions,
+      competition_answers: store.competition_answers,
+      winners: store.winners,
+      audit_logs: store.audit_logs
+    }
+  };
+}
+
+function persistStore() {
+  try {
+    const dir = path.dirname(DB_FILE);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    const tmpFile = `${DB_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(buildBackupPayload(), null, 2), 'utf8');
+    fs.renameSync(tmpFile, DB_FILE);
+  } catch (err) {
+    console.error('Failed to persist database file:', err);
+  }
+}
+
+function applyImportedPayload(raw: any): {
+  registrants: number;
+  questions: number;
+  sessions: number;
+  winners: number;
+} {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('فرمت فایل پشتیبان نامعتبر است.');
+  }
+
+  // Support both wrapped { version, data: { ... } } and legacy flat { settings, registrants, ... }
+  const src = raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data) ? raw.data : raw;
+
+  const hasRecognizedKey = [
+    'settings',
+    'admin_users',
+    'registrants',
+    'questions',
+    'competition_sessions',
+    'competition_answers',
+    'winners',
+    'audit_logs'
+  ].some((k) => k in src);
+
+  if (!hasRecognizedKey) {
+    throw new Error('فایل آپلودشده شامل هیچ‌یک از بخش‌های داده سامانه نیست.');
+  }
+
+  const ensureArray = (val: any, fieldName: string): any[] => {
+    if (val === undefined || val === null) return [];
+    if (!Array.isArray(val)) {
+      throw new Error(`بخش ${fieldName} در فایل پشتیبان نامعتبر است.`);
+    }
+    return val;
+  };
+
+  if (src.settings && typeof src.settings === 'object' && !Array.isArray(src.settings)) {
+    store.settings = { ...store.settings, ...src.settings };
+  }
+  if (src.admin_users !== undefined) {
+    const admins = ensureArray(src.admin_users, 'admin_users');
+    if (admins.length > 0) {
+      store.admin_users = admins;
+    }
+  }
+  if (src.registrants !== undefined) store.registrants = ensureArray(src.registrants, 'registrants');
+  if (src.questions !== undefined) store.questions = ensureArray(src.questions, 'questions');
+  if (src.competition_sessions !== undefined) store.competition_sessions = ensureArray(src.competition_sessions, 'competition_sessions');
+  if (src.competition_answers !== undefined) store.competition_answers = ensureArray(src.competition_answers, 'competition_answers');
+  if (src.winners !== undefined) store.winners = ensureArray(src.winners, 'winners');
+  if (src.audit_logs !== undefined) store.audit_logs = ensureArray(src.audit_logs, 'audit_logs');
+
+  recomputeSequences();
+  persistStore();
+
+  return {
+    registrants: store.registrants.length,
+    questions: store.questions.length,
+    sessions: store.competition_sessions.length,
+    winners: store.winners.length
+  };
+}
+
+function loadStoreFromDisk(): boolean {
+  try {
+    if (!fs.existsSync(DB_FILE)) return false;
+    const rawText = fs.readFileSync(DB_FILE, 'utf8');
+    if (!rawText.trim()) return false;
+    const parsed = JSON.parse(rawText);
+    applyImportedPayload(parsed);
+    console.log(`Loaded persistent database from ${DB_FILE}`);
+    return true;
+  } catch (err) {
+    console.error(`Failed to load database from ${DB_FILE}:`, err);
+    return false;
+  }
+}
+
 function addAuditLog(action: string, details: string | null = null) {
   store.audit_logs.push({
     id: seq.audit_logs++,
@@ -194,7 +322,10 @@ function addAuditLog(action: string, details: string | null = null) {
     details,
     timestamp: nowIso()
   });
+  persistStore();
 }
+
+loadStoreFromDisk();
 
 // Seed Admin user (username: admin, password: admin123 -> SHA-256 hash)
 if (store.admin_users.length === 0) {
@@ -291,6 +422,11 @@ if (store.questions.length === 0) {
   }
 }
 
+// Ensure initial seeded state is written to disk on first run
+if (!fs.existsSync(DB_FILE)) {
+  persistStore();
+}
+
 // Iranian National ID validation function
 function isValidNationalId(nationalId: string): boolean {
   if (!/^\d{10}$/.test(nationalId)) return false;
@@ -316,7 +452,7 @@ const io = new Server(server, {
   cors: { origin: '*' }
 });
 
-app.use(express.json({ limit: '5mb' }));
+app.use(express.json({ limit: '25mb' }));
 
 // Socket.io connections
 io.on('connection', (socket) => {
@@ -394,6 +530,7 @@ app.put('/api/admin/settings', (req, res) => {
     nav_ticket_label: coalesce(nav_ticket_label, store.settings.nav_ticket_label)
   };
 
+  persistStore();
   io.emit('settings_updated', store.settings);
   res.json({ success: true, settings: store.settings });
 });
@@ -618,6 +755,7 @@ app.patch('/api/admin/registrants/:id/present', (req, res) => {
   const reg = store.registrants.find(r => r.id === id);
   if (reg) {
     reg.present = present ? 1 : 0;
+    persistStore();
   }
   res.json({ success: true });
 });
@@ -652,6 +790,7 @@ app.post('/api/admin/questions', (req, res) => {
     active: 1
   };
   store.questions.push(newQuestion);
+  persistStore();
 
   res.json({ success: true, id: newQuestion.id });
 });
@@ -673,6 +812,7 @@ app.put('/api/admin/questions/:id', (req, res) => {
     q.time_limit = coalesce(time_limit, q.time_limit);
     q.order_index = coalesce(order_index, q.order_index);
     q.active = coalesce(active, q.active);
+    persistStore();
   }
 
   res.json({ success: true });
@@ -682,6 +822,7 @@ app.delete('/api/admin/questions/:id', (req, res) => {
   const id = Number(req.params.id);
   store.questions = store.questions.filter(q => q.id !== id);
   store.competition_answers = store.competition_answers.filter(a => a.question_id !== id);
+  persistStore();
   res.json({ success: true });
 });
 
@@ -714,6 +855,7 @@ app.post('/api/competition/auth', (req, res) => {
       status: 'waiting'
     };
     store.competition_sessions.push(session);
+    persistStore();
   }
 
   res.json({
@@ -826,6 +968,7 @@ app.post('/api/competition/answer', (req, res) => {
 
   session.score = score;
   session.correct_count = correctCount;
+  persistStore();
 
   res.json({
     success: true,
@@ -842,6 +985,7 @@ app.post('/api/competition/submit-session', (req, res) => {
 
   session.status = 'finished';
   session.finished_at = nowIso();
+  persistStore();
 
   res.json({ success: true, session });
 });
@@ -903,6 +1047,7 @@ app.get('/api/admin/participants', (req, res) => {
 app.post('/api/admin/draw/activate', (req, res) => {
   const { active } = req.body;
   store.settings.draw_active = active ? 1 : 0;
+  persistStore();
   io.emit('draw_status_changed', { draw_active: store.settings.draw_active });
   res.json({ success: true });
 });
@@ -1008,11 +1153,42 @@ app.get('/api/draw/winners', (req, res) => {
   res.json(winners);
 });
 
-// Database Backup API (exports current in-memory store as JSON)
+// Database Backup Export API
 app.get('/api/admin/backup', (req, res) => {
-  res.setHeader('Content-Type', 'application/json');
-  res.setHeader('Content-Disposition', 'attachment; filename="cyber_event_backup.json"');
-  res.send(JSON.stringify(store, null, 2));
+  const dateTag = todayDate();
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="cyber_event_backup_${dateTag}.json"`);
+  res.send(JSON.stringify(buildBackupPayload(), null, 2));
+});
+
+// Database Backup Import API (accepts wrapped or legacy flat JSON backups)
+app.post('/api/admin/backup/import', (req, res) => {
+  try {
+    const counts = applyImportedPayload(req.body);
+    addAuditLog(
+      'IMPORT_BACKUP',
+      `بازیابی نسخه پشتیبان: ${counts.registrants} ثبت‌نام، ${counts.questions} سوال، ${counts.winners} برنده`
+    );
+
+    io.emit('settings_updated', store.settings);
+    io.emit('competition_status_changed', {
+      status: store.settings.competition_status,
+      active: store.settings.competition_active
+    });
+    io.emit('draw_status_changed', {
+      draw_active: store.settings.draw_active
+    });
+
+    res.json({
+      success: true,
+      message: 'فایل پشتیبان با موفقیت بازیابی و ذخیره شد.',
+      counts
+    });
+  } catch (err: any) {
+    res.status(400).json({
+      error: err?.message || 'خطا در بازیابی فایل پشتیبان. لطفاً یک فایل JSON معتبر انتخاب کنید.'
+    });
+  }
 });
 
 // Vite Middleware Integration for Development / Production
@@ -1036,9 +1212,10 @@ async function startServer() {
     }
   }
 
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running on http://0.0.0.0:${PORT}`);
+    console.log(`Persistent DB file: ${DB_FILE}`);
   });
 }
 

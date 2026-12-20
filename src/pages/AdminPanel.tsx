@@ -79,6 +79,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
   const [newPass, setNewPass] = useState('');
   const [passMsg, setPassMsg] = useState<{ success: boolean; text: string } | null>(null);
 
+  // Backup import states
+  const [backupFileName, setBackupFileName] = useState<string | null>(null);
+  const [pendingBackupPayload, setPendingBackupPayload] = useState<any | null>(null);
+  const [backupPreviewCounts, setBackupPreviewCounts] = useState<{
+    registrants: number;
+    questions: number;
+    sessions: number;
+    winners: number;
+  } | null>(null);
+  const [backupImporting, setBackupImporting] = useState(false);
+  const [backupMsg, setBackupMsg] = useState<{ success: boolean; text: string } | null>(null);
+
   // Question Form Modal
   const [showQuestionModal, setShowQuestionModal] = useState(false);
   const [editingQuestion, setEditingQuestion] = useState<Question | null>(null);
@@ -205,6 +217,78 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
     };
     reader.readAsDataURL(file);
     e.target.value = '';
+  };
+
+  const handleBackupFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setBackupMsg(null);
+    setPendingBackupPayload(null);
+    setBackupPreviewCounts(null);
+
+    if (!file.name.toLowerCase().endsWith('.json')) {
+      setBackupMsg({ success: false, text: 'لطفاً یک فایل پشتیبان با پسوند JSON انتخاب کنید.' });
+      e.target.value = '';
+      return;
+    }
+
+    if (file.size > 20 * 1024 * 1024) {
+      setBackupMsg({ success: false, text: 'حجم فایل پشتیبان نباید بیشتر از ۲۰ مگابایت باشد.' });
+      e.target.value = '';
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || ''));
+        const src = parsed?.data && typeof parsed.data === 'object' ? parsed.data : parsed;
+        if (!src || typeof src !== 'object' || Array.isArray(src)) {
+          throw new Error('invalid');
+        }
+        const hasKeys = ['settings', 'registrants', 'questions', 'competition_sessions', 'winners', 'admin_users']
+          .some((k) => k in src);
+        if (!hasKeys) {
+          throw new Error('missing-keys');
+        }
+        setBackupFileName(file.name);
+        setPendingBackupPayload(parsed);
+        setBackupPreviewCounts({
+          registrants: Array.isArray(src.registrants) ? src.registrants.length : 0,
+          questions: Array.isArray(src.questions) ? src.questions.length : 0,
+          sessions: Array.isArray(src.competition_sessions) ? src.competition_sessions.length : 0,
+          winners: Array.isArray(src.winners) ? src.winners.length : 0,
+        });
+      } catch {
+        setBackupMsg({ success: false, text: 'ساختار فایل پشتیبان معتبر نیست. لطفاً فایل خروجی‌شده از همین سامانه را انتخاب کنید.' });
+      }
+    };
+    reader.readAsText(file, 'utf-8');
+    e.target.value = '';
+  };
+
+  const handleConfirmImportBackup = async () => {
+    if (!pendingBackupPayload) return;
+    setBackupImporting(true);
+    setBackupMsg(null);
+    try {
+      const res = await api.importBackup(pendingBackupPayload);
+      setBackupMsg({
+        success: true,
+        text: `بازیابی با موفقیت انجام شد (${res.counts.registrants} ثبت‌نام، ${res.counts.questions} سوال، ${res.counts.sessions} شرکت‌کننده، ${res.counts.winners} برنده).`
+      });
+      setPendingBackupPayload(null);
+      setBackupPreviewCounts(null);
+      setBackupFileName(null);
+      loadAdminData();
+    } catch (err: any) {
+      setBackupMsg({
+        success: false,
+        text: err.response?.data?.error || 'خطا در بازیابی فایل پشتیبان.'
+      });
+    } finally {
+      setBackupImporting(false);
+    }
   };
 
   const handleChangePassword = async (e: React.FormEvent) => {
@@ -1455,22 +1539,110 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
             </div>
           )}
 
-          {/* Backup Page */}
+          {/* Backup Page (Export & Import) */}
           {activeTab === 'backup' && (
-            <div className={`${cardClass} text-center max-w-lg mx-auto p-8 sm:p-10`}>
-              <div className="w-16 h-16 bg-gradient-to-br from-rose-500/15 to-orange-400/15 text-[#e14974] dark:text-rose-400 rounded-2xl flex items-center justify-center mx-auto mb-6">
-                <SolarIcon name="database" className="w-8 h-8" />
+            <div className="space-y-5">
+              {backupMsg && (
+                <div
+                  className={`p-4 rounded-2xl border text-sm flex items-center gap-2.5 ${
+                    backupMsg.success
+                      ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-400'
+                      : 'bg-red-500/10 border-red-500/25 text-red-600 dark:text-red-400'
+                  }`}
+                >
+                  <SolarIcon name={backupMsg.success ? 'check-circle' : 'alert-circle'} className="w-5 h-5 shrink-0" />
+                  <span>{backupMsg.text}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                {/* Export Card */}
+                <div className={`${cardClass} flex flex-col justify-between`}>
+                  <div>
+                    <div className="w-12 h-12 bg-gradient-to-br from-rose-500/15 to-orange-400/15 text-[#e14974] dark:text-rose-400 rounded-2xl flex items-center justify-center mb-5">
+                      <SolarIcon name="download" className="w-6 h-6" />
+                    </div>
+                    <h3 className="text-lg font-black text-slate-900 dark:text-white mb-2">
+                      خروجی و دانلود نسخه پشتیبان
+                    </h3>
+                    <p className="text-slate-600 dark:text-slate-400 text-sm leading-relaxed mb-6">
+                      تمامی اطلاعات شامل تنظیمات، ثبت‌نام‌کنندگان، سوالات، نتایج مسابقه، برندگان و رمز مدیریت را به‌صورت یک فایل JSON ذخیره کنید.
+                    </p>
+                  </div>
+                  <div>
+                    <a href="/api/admin/backup" download className={`${primaryBtnClass} w-full sm:w-auto px-8`}>
+                      <SolarIcon name="download" className="w-4 h-4" />
+                      <span>دانلود فایل پشتیبان</span>
+                    </a>
+                  </div>
+                </div>
+
+                {/* Import Card */}
+                <div className={`${cardClass} flex flex-col justify-between`}>
+                  <div>
+                    <div className="w-12 h-12 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 rounded-2xl flex items-center justify-center mb-5">
+                      <SolarIcon name="upload" className="w-6 h-6" />
+                    </div>
+                    <h3 className="text-lg font-black text-slate-900 dark:text-white mb-2">
+                      آپلود و بازیابی دیتابیس
+                    </h3>
+                    <p className="text-slate-600 dark:text-slate-400 text-sm leading-relaxed mb-6">
+                      فایل پشتیبان JSON دریافت‌شده از همین سامانه را انتخاب کنید تا اطلاعات فعلی بازگردانی شوند.
+                    </p>
+                  </div>
+
+                  {pendingBackupPayload && backupPreviewCounts ? (
+                    <div className="space-y-4">
+                      <div className="p-4 rounded-2xl bg-slate-50/90 dark:bg-slate-950/60 border border-slate-200/80 dark:border-white/10 text-xs space-y-2">
+                        <div className="font-bold text-slate-900 dark:text-white truncate">
+                          فایل انتخاب‌شده: {backupFileName}
+                        </div>
+                        <div className="text-slate-600 dark:text-slate-400 flex flex-wrap gap-x-3 gap-y-1 tabular-nums">
+                          <span>ثبت‌نام‌ها: <strong className="text-slate-900 dark:text-white">{backupPreviewCounts.registrants}</strong></span>
+                          <span>سوالات: <strong className="text-slate-900 dark:text-white">{backupPreviewCounts.questions}</strong></span>
+                          <span>شرکت‌کنندگان: <strong className="text-slate-900 dark:text-white">{backupPreviewCounts.sessions}</strong></span>
+                          <span>برندگان: <strong className="text-slate-900 dark:text-white">{backupPreviewCounts.winners}</strong></span>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={handleConfirmImportBackup}
+                          disabled={backupImporting}
+                          className={`${primaryBtnClass} px-7 disabled:opacity-50`}
+                        >
+                          <SolarIcon name="check-circle" className="w-4 h-4" />
+                          <span>{backupImporting ? 'در حال بازیابی...' : 'تایید و بازیابی'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPendingBackupPayload(null);
+                            setBackupPreviewCounts(null);
+                            setBackupFileName(null);
+                          }}
+                          className="px-6 py-2.5 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-sm font-medium cursor-pointer transition-colors"
+                        >
+                          انصراف
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="inline-flex items-center justify-center gap-2 w-full sm:w-auto bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 font-bold px-8 py-3 rounded-full text-sm transition-all cursor-pointer">
+                        <SolarIcon name="upload" className="w-4 h-4" />
+                        <span>انتخاب فایل پشتیبان (JSON)</span>
+                        <input
+                          type="file"
+                          accept=".json,application/json"
+                          onChange={handleBackupFileSelect}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
               </div>
-              <h3 className="text-2xl font-black text-slate-900 dark:text-white mb-2">
-                پشتیبان‌گیری از اطلاعات سامانه
-              </h3>
-              <p className="text-slate-600 dark:text-slate-400 text-sm mb-8 leading-relaxed">
-                می‌توانید نسخه پشتیبان کامل از اطلاعات فعلی سامانه را دانلود کنید.
-              </p>
-              <a href="/api/admin/backup" download className={`${primaryBtnClass} px-9 py-3.5`}>
-                <SolarIcon name="download" className="w-5 h-5" />
-                <span>دانلود فایل پشتیبان</span>
-              </a>
             </div>
           )}
         </div>

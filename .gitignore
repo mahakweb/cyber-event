@@ -6,3 +6,9 @@ coverage/
 *.log
 .env*
 !.env.example
+data/
+backups/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db-journal

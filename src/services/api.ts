@@ -106,5 +106,9 @@ export const api = {
   getWinners: async () => {
     const res = await axios.get('/api/draw/winners');
     return res.data;
+  },
+  importBackup: async (backupPayload: any) => {
+    const res = await axios.post('/api/admin/backup/import', backupPayload);
+    return res.data;
   }
 };

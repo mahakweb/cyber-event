@@ -260,6 +260,13 @@ export const SolarIcon: React.FC<SolarIconProps> = ({ name, className = 'w-5 h-5
           <path d="M18 6L6 18M6 6L18 18" />
         </svg>
       );
+    case 'upload':
+      return (
+        <svg {...baseProps}>
+          <path d="M4 16V18C4 19.1046 4.89543 20 6 20H18C19.1046 20 20 19.1046 20 18V16" />
+          <path d="M12 15V4M12 4L8 8M12 4L16 8" />
+        </svg>
+      );
     default:
       return null;
   }
