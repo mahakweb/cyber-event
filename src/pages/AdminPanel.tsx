@@ -1,10 +1,18 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { SolarIcon } from '../components/SolarIcon';
-import { api, socket } from '../services/api';
-import { EventSettings, Registrant, Question, CompetitionSession, Winner } from '../types';
-import * as XLSX from 'xlsx';
-import axios from 'axios';
+import { ConfirmBottomSheet, ConfirmSheetTone } from '../components/ConfirmBottomSheet';
+import { api, socket, setAdminAuthToken } from '../services/api';
+import { EventSettings, Registrant, Question, CompetitionSession, Winner, AuditLog } from '../types';
+import { safeImageUrl } from '../utils/safeUrl';
+import {
+  exportCsv,
+  parseTableFile,
+  mapRegistrantRows,
+  mapQuestionRows,
+  mapParticipantRows,
+  mapWinnerRows
+} from '../utils/spreadsheet';
 
 interface AdminPanelProps {
   isAdminLoggedIn: boolean;
@@ -13,8 +21,8 @@ interface AdminPanelProps {
   navigate: (route: string) => void;
 }
 
-type AdminTab = 'dashboard' | 'registrants' | 'questions' | 'participants' | 'draw' | 'settings' | 'backup';
-type SettingsSubTab = 'identity' | 'navigation' | 'home' | 'pages' | 'security';
+type AdminTab = 'dashboard' | 'registrants' | 'questions' | 'participants' | 'draw' | 'settings' | 'logs' | 'backup';
+type SettingsSubTab = 'identity' | 'navigation' | 'home' | 'competition' | 'pages' | 'security';
 
 const HEADER_ICON_OPTIONS = [
   { name: 'shield', label: 'سپر' },
@@ -38,14 +46,52 @@ const NAV_TABS: { id: AdminTab; label: string; icon: string }[] = [
   { id: 'participants', label: 'شرکت‌کنندگان', icon: 'trophy' },
   { id: 'draw', label: 'قرعه‌کشی', icon: 'gift' },
   { id: 'settings', label: 'تنظیمات سایت', icon: 'settings' },
+  { id: 'logs', label: 'لاگ رویدادها', icon: 'clock' },
   { id: 'backup', label: 'پشتیبان‌گیری', icon: 'database' },
 ];
+
+const LOG_ACTION_LABELS: Record<string, string> = {
+  ADMIN_LOGIN_SUCCESS: 'ورود موفق مدیر',
+  ADMIN_LOGIN_FAIL: 'تلاش ناموفق ورود',
+  ADMIN_LOGOUT: 'خروج مدیر',
+  CHANGE_ADMIN_PASSWORD: 'تغییر رمز مدیر',
+  UPDATE_SETTINGS: 'بروزرسانی تنظیمات',
+  REGISTER_USER: 'ثبت‌نام کاربر',
+  DELETE_REGISTRANT: 'حذف ثبت‌نام',
+  DELETE_REGISTRANTS_BULK: 'حذف انتخابی ثبت‌نام‌ها',
+  DELETE_REGISTRANTS_ALL: 'حذف کلی ثبت‌نام‌ها',
+  DELETE_QUESTION: 'حذف سوال',
+  DELETE_QUESTIONS_BULK: 'حذف انتخابی سوالات',
+  DELETE_QUESTIONS_ALL: 'حذف کلی سوالات',
+  DELETE_PARTICIPANT: 'حذف شرکت‌کننده',
+  DELETE_PARTICIPANTS_BULK: 'حذف انتخابی شرکت‌کنندگان',
+  DELETE_PARTICIPANTS_ALL: 'حذف کلی شرکت‌کنندگان',
+  DELETE_WINNER: 'حذف برنده',
+  DELETE_WINNERS_BULK: 'حذف انتخابی برندگان',
+  DELETE_WINNERS_ALL: 'حذف کلی برندگان',
+  DELETE_LOGS_BULK: 'حذف انتخابی لاگ‌ها',
+  START_COMPETITION: 'شروع مسابقه',
+  FINISH_COMPETITION: 'پایان مسابقه',
+  RESET_COMPETITION: 'بازنشانی مسابقه',
+  NEXT_LIVE_QUESTION: 'سوال بعدی',
+  DRAW_QUESTION_WINNER: 'برنده سوال زنده',
+  QUESTION_REVIEW_NO_WINNER: 'پایان سوال بدون برنده',
+  DRAW_WINNER: 'انتخاب برنده قرعه‌کشی',
+  IMPORT_REGISTRANTS: 'ایمپورت ثبت‌نام‌ها',
+  IMPORT_QUESTIONS: 'ایمپورت سوالات',
+  IMPORT_PARTICIPANTS: 'ایمپورت شرکت‌کنندگان',
+  IMPORT_WINNERS: 'ایمپورت برندگان',
+  EXPORT_BACKUP: 'دریافت بکاپ',
+  IMPORT_BACKUP: 'بازیابی بکاپ',
+  CLEAR_LOGS: 'پاک‌سازی لاگ‌ها',
+};
 
 const SETTINGS_SUBTABS: { id: SettingsSubTab; label: string; icon: string }[] = [
   { id: 'identity', label: 'هویت و لوگو', icon: 'sparkles' },
   { id: 'navigation', label: 'منوی بالا', icon: 'home' },
   { id: 'home', label: 'صفحه اصلی', icon: 'calendar' },
-  { id: 'pages', label: 'سایر صفحات', icon: 'trophy' },
+  { id: 'competition', label: 'تنظیمات مسابقه', icon: 'trophy' },
+  { id: 'pages', label: 'سایر صفحات', icon: 'file-text' },
   { id: 'security', label: 'امنیت و رمز', icon: 'shield' },
 ];
 
@@ -61,7 +107,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
   const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>('identity');
 
-  const [username, setUsername] = useState('admin');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [loginError, setLoginError] = useState<string | null>(null);
   const [adminNotice, setAdminNotice] = useState<{ success: boolean; text: string } | null>(null);
@@ -87,9 +133,93 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
     questions: number;
     sessions: number;
     winners: number;
+    logs: number;
   } | null>(null);
   const [backupImporting, setBackupImporting] = useState(false);
+  const [backupDownloading, setBackupDownloading] = useState(false);
   const [backupMsg, setBackupMsg] = useState<{ success: boolean; text: string } | null>(null);
+  const [sectionImporting, setSectionImporting] = useState<string | null>(null);
+
+  // Audit logs states
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [auditLogActions, setAuditLogActions] = useState<string[]>([]);
+  const [auditLogTotal, setAuditLogTotal] = useState(0);
+  const [auditLogQuery, setAuditLogQuery] = useState('');
+  const [auditLogActionFilter, setAuditLogActionFilter] = useState('ALL');
+  const [auditLogsLoading, setAuditLogsLoading] = useState(false);
+
+  // Multi-selection states for bulk deletion
+  const [selectedRegistrants, setSelectedRegistrants] = useState<number[]>([]);
+  const [selectedQuestions, setSelectedQuestions] = useState<number[]>([]);
+  const [selectedParticipants, setSelectedParticipants] = useState<number[]>([]);
+  const [selectedWinners, setSelectedWinners] = useState<number[]>([]);
+  const [selectedLogs, setSelectedLogs] = useState<number[]>([]);
+
+  // Reusable Floating Bottom Sheet confirmation modal state
+  const [confirmSheet, setConfirmSheet] = useState<{
+    open: boolean;
+    title: string;
+    description: string;
+    confirmLabel: string;
+    cancelLabel?: string;
+    tone: ConfirmSheetTone;
+    icon?: string;
+    action: () => Promise<void> | void;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+
+  const requestConfirm = (opts: {
+    title: string;
+    description: string;
+    confirmLabel: string;
+    cancelLabel?: string;
+    tone?: ConfirmSheetTone;
+    icon?: string;
+    action: () => Promise<void> | void;
+  }) => {
+    setConfirmSheet({
+      open: true,
+      title: opts.title,
+      description: opts.description,
+      confirmLabel: opts.confirmLabel,
+      cancelLabel: opts.cancelLabel || 'انصراف',
+      tone: opts.tone || 'danger',
+      icon: opts.icon,
+      action: opts.action,
+    });
+  };
+
+  const closeConfirmSheet = () => {
+    if (confirmBusy) return;
+    setConfirmSheet((prev) => (prev ? { ...prev, open: false } : null));
+  };
+
+  const executeConfirmSheet = async () => {
+    if (!confirmSheet) return;
+    setConfirmBusy(true);
+    try {
+      await confirmSheet.action();
+      setConfirmSheet((prev) => (prev ? { ...prev, open: false } : null));
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
+
+  const toggleIdInList = (
+    setter: React.Dispatch<React.SetStateAction<number[]>>,
+    id: number
+  ) => {
+    setter((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
+  };
+
+  const toggleAllIds = (
+    setter: React.Dispatch<React.SetStateAction<number[]>>,
+    allIds: number[],
+    current: number[]
+  ) => {
+    if (allIds.length === 0) return;
+    setter(current.length === allIds.length ? [] : allIds);
+  };
 
   // Question Form Modal
   const [showQuestionModal, setShowQuestionModal] = useState(false);
@@ -103,6 +233,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
 
   const [selectedParticipantResult, setSelectedParticipantResult] = useState<any>(null);
   const [showParticipantModal, setShowParticipantModal] = useState(false);
+  const [adminClockTick, setAdminClockTick] = useState<number>(Date.now());
+  const [liveActionBusy, setLiveActionBusy] = useState(false);
 
   const flashNotice = (success: boolean, text: string) => {
     setAdminNotice({ success, text });
@@ -126,19 +258,46 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
       loadAdminData();
     }
 
-    socket.on('competition_status_changed', () => {
-      loadAdminData();
-    });
+    const handleRefresh = () => {
+      if (isAdminLoggedIn) loadAdminData();
+    };
 
-    socket.on('draw_status_changed', () => {
-      loadAdminData();
-    });
+    const handleLiveStats = (data: { question_id: number; stats: any }) => {
+      setStats((prev: any) => {
+        if (!prev?.currentLiveQuestion || prev.currentLiveQuestion.question?.id !== data.question_id) {
+          return prev;
+        }
+        return {
+          ...prev,
+          currentLiveQuestion: {
+            ...prev.currentLiveQuestion,
+            stats: data.stats
+          }
+        };
+      });
+    };
+
+    socket.on('competition_status_changed', handleRefresh);
+    socket.on('draw_status_changed', handleRefresh);
+    socket.on('live_question_state', handleRefresh);
+    socket.on('winner_selected', handleRefresh);
+    socket.on('live_question_stats', handleLiveStats);
 
     return () => {
-      socket.off('competition_status_changed');
-      socket.off('draw_status_changed');
+      socket.off('competition_status_changed', handleRefresh);
+      socket.off('draw_status_changed', handleRefresh);
+      socket.off('live_question_state', handleRefresh);
+      socket.off('winner_selected', handleRefresh);
+      socket.off('live_question_stats', handleLiveStats);
     };
   }, [isAdminLoggedIn, activeTab]);
+
+  useEffect(() => {
+    if (!isAdminLoggedIn || activeTab !== 'dashboard') return;
+    if (settings?.competition_status !== 'running') return;
+    const t = window.setInterval(() => setAdminClockTick(Date.now()), 500);
+    return () => window.clearInterval(t);
+  }, [isAdminLoggedIn, activeTab, settings?.competition_status]);
 
   const loadAdminData = async () => {
     try {
@@ -160,10 +319,81 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
       } else if (activeTab === 'draw') {
         const ws = await api.getWinners();
         setWinners(ws);
+      } else if (activeTab === 'logs') {
+        await fetchAuditLogs(auditLogQuery, auditLogActionFilter);
       }
     } catch (err) {
       console.error('Error loading admin data:', err);
     }
+  };
+
+  const fetchAuditLogs = async (q = auditLogQuery, action = auditLogActionFilter) => {
+    setAuditLogsLoading(true);
+    try {
+      const res = await api.getAuditLogs({
+        q: q.trim() || undefined,
+        action: action !== 'ALL' ? action : undefined,
+        limit: 500
+      });
+      setAuditLogs(res.logs || []);
+      setAuditLogTotal(res.total || 0);
+      setAuditLogActions(res.actions || []);
+    } catch {
+      flashNotice(false, 'خطا در دریافت لاگ رویدادها.');
+    } finally {
+      setAuditLogsLoading(false);
+    }
+  };
+
+  const handleExportLogs = () => {
+    const headers = ['شناسه', 'زمان', 'نوع رویداد', 'کد رویداد', 'جزئیات'];
+    const rows = auditLogs.map((l) => [
+      l.id,
+      l.timestamp ? new Date(l.timestamp).toLocaleString('fa-IR') : '',
+      LOG_ACTION_LABELS[l.action] || l.action,
+      l.action,
+      l.details || ''
+    ]);
+    exportCsv(`cyber_event_logs_${new Date().toISOString().slice(0, 10)}.csv`, headers, rows);
+  };
+
+  const handleClearLogs = async () => {
+    try {
+      const res = await api.clearAuditLogs();
+      setSelectedLogs([]);
+      flashNotice(true, `${res.cleared} رکورد لاگ پاک‌سازی شد.`);
+      await fetchAuditLogs('', 'ALL');
+      setAuditLogQuery('');
+      setAuditLogActionFilter('ALL');
+    } catch {
+      flashNotice(false, 'خطا در پاک‌سازی لاگ رویدادها.');
+    }
+  };
+
+  const requestDeleteSelectedLogs = () => {
+    if (selectedLogs.length === 0) return;
+    requestConfirm({
+      title: `حذف ${selectedLogs.length} لاگ انتخاب‌شده`,
+      description: 'آیا از حذف رکوردهای انتخاب‌شده در لاگ رویدادها اطمینان دارید؟ این عملیات قابل بازگشت نیست.',
+      confirmLabel: 'حذف انتخاب‌شده‌ها',
+      tone: 'danger',
+      action: async () => {
+        const res = await api.bulkDeleteAuditLogs({ ids: selectedLogs });
+        setSelectedLogs([]);
+        flashNotice(true, `${res.deleted} رکورد لاگ حذف شد.`);
+        await fetchAuditLogs(auditLogQuery, auditLogActionFilter);
+      }
+    });
+  };
+
+  const requestClearAllLogs = () => {
+    requestConfirm({
+      title: 'پاک‌سازی کامل لاگ رویدادها',
+      description: `آیا از حذف تمام ${auditLogTotal} رکورد لاگ ثبت‌شده اطمینان دارید؟`,
+      confirmLabel: 'پاک‌سازی همه',
+      tone: 'danger',
+      action: handleClearLogs
+    });
   };
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -171,7 +401,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
     setLoginError(null);
     try {
       const res = await api.adminLogin({ username, password });
-      if (res.success) {
+      if (res.success && res.token) {
+        setPassword('');
         onAdminLoginSuccess(res.token);
       }
     } catch (err: any) {
@@ -184,11 +415,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
     if (!settings) return;
     setSettingsMsg(null);
     try {
-      const adminToken = localStorage.getItem('cyber_admin_token') || 'token';
-      await api.updateSettings(settings, adminToken);
+      await api.updateSettings(settings);
       setSettingsMsg({ success: true, text: 'تمام تنظیمات با موفقیت ذخیره و به‌صورت زنده اعمال شد.' });
-    } catch {
-      setSettingsMsg({ success: false, text: 'خطا در ذخیره تنظیمات. لطفاً دوباره تلاش کنید.' });
+    } catch (err: any) {
+      setSettingsMsg({ success: false, text: err.response?.data?.error || 'خطا در ذخیره تنظیمات. لطفاً دوباره تلاش کنید.' });
     }
   };
 
@@ -196,8 +426,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
     const file = e.target.files?.[0];
     if (!file || !settings) return;
 
-    if (!file.type.startsWith('image/')) {
-      setSettingsMsg({ success: false, text: 'لطفاً فقط فایل تصویری (PNG، JPG، SVG یا WebP) انتخاب کنید.' });
+    const allowedTypes = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif'];
+    if (!allowedTypes.includes(file.type)) {
+      setSettingsMsg({ success: false, text: 'برای امنیت سایت، فقط فایل‌های تصویری PNG، JPG، WebP یا GIF مجاز هستند.' });
       e.target.value = '';
       return;
     }
@@ -210,9 +441,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
 
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === 'string') {
+      if (typeof reader.result === 'string' && safeImageUrl(reader.result)) {
         setSettings({ ...settings, header_logo_url: reader.result });
         setSettingsMsg({ success: true, text: 'تصویر لوگو بارگذاری شد. برای اعمال نهایی، دکمه «ذخیره تنظیمات» را بزنید.' });
+      } else {
+        setSettingsMsg({ success: false, text: 'فرمت تصویر انتخاب‌شده مجاز نیست.' });
       }
     };
     reader.readAsDataURL(file);
@@ -258,6 +491,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
           questions: Array.isArray(src.questions) ? src.questions.length : 0,
           sessions: Array.isArray(src.competition_sessions) ? src.competition_sessions.length : 0,
           winners: Array.isArray(src.winners) ? src.winners.length : 0,
+          logs: Array.isArray(src.audit_logs) ? src.audit_logs.length : 0,
         });
       } catch {
         setBackupMsg({ success: false, text: 'ساختار فایل پشتیبان معتبر نیست. لطفاً فایل خروجی‌شده از همین سامانه را انتخاب کنید.' });
@@ -273,6 +507,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
     setBackupMsg(null);
     try {
       const res = await api.importBackup(pendingBackupPayload);
+      if (res.token) {
+        setAdminAuthToken(res.token);
+      }
       setBackupMsg({
         success: true,
         text: `بازیابی با موفقیت انجام شد (${res.counts.registrants} ثبت‌نام، ${res.counts.questions} سوال، ${res.counts.sessions} شرکت‌کننده، ${res.counts.winners} برنده).`
@@ -291,13 +528,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
     }
   };
 
+  const handleDownloadBackup = async () => {
+    setBackupDownloading(true);
+    setBackupMsg(null);
+    try {
+      await api.downloadBackup();
+    } catch (err: any) {
+      setBackupMsg({
+        success: false,
+        text: err.response?.data?.error || 'خطا در دانلود فایل پشتیبان.'
+      });
+    } finally {
+      setBackupDownloading(false);
+    }
+  };
+
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setPassMsg(null);
+    if (newPass.length < 8) {
+      setPassMsg({ success: false, text: 'رمز عبور جدید باید حداقل ۸ کاراکتر باشد.' });
+      return;
+    }
     try {
-      const res = await axios.put('/api/admin/password', { current_password: currentPass, new_password: newPass });
-      if (res.data.success) {
-        setPassMsg({ success: true, text: 'رمز عبور با موفقیت تغییر یافت.' });
+      const res = await api.changeAdminPassword(currentPass, newPass);
+      if (res.success) {
+        if (res.token) {
+          setAdminAuthToken(res.token);
+        }
+        setPassMsg({ success: true, text: 'رمز عبور با موفقیت تغییر یافت و سایر نشست‌ها بسته شدند.' });
         setCurrentPass('');
         setNewPass('');
       }
@@ -306,12 +565,142 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
     }
   };
 
-  const handleDeleteRegistrant = async (id: number) => {
-    if (confirm('آیا از حذف این کاربر اطمینان دارید؟')) {
-      await api.deleteRegistrant(id);
-      flashNotice(true, 'ثبت‌نام موردنظر با موفقیت حذف شد.');
-      loadAdminData();
-    }
+  const handleDeleteRegistrant = (reg: Registrant) => {
+    requestConfirm({
+      title: 'حذف ثبت‌نام‌کننده',
+      description: `آیا از حذف «${reg.first_name} ${reg.last_name}» و تمام نتایج مسابقه و برنده شدن احتمالی او اطمینان دارید؟`,
+      confirmLabel: 'بله، حذف شود',
+      tone: 'danger',
+      action: async () => {
+        await api.deleteRegistrant(reg.id);
+        setSelectedRegistrants((prev) => prev.filter((id) => id !== reg.id));
+        flashNotice(true, 'ثبت‌نام موردنظر با موفقیت حذف شد.');
+        await loadAdminData();
+      }
+    });
+  };
+
+  const requestDeleteSelectedRegistrants = () => {
+    if (selectedRegistrants.length === 0) return;
+    requestConfirm({
+      title: `حذف ${selectedRegistrants.length} ثبت‌نام‌کننده انتخاب‌شده`,
+      description: 'تمام کاربران انتخاب‌شده همراه با نتایج مسابقه و رکورد برنده‌شدن آن‌ها حذف می‌شوند. ادامه می‌دهید؟',
+      confirmLabel: 'حذف انتخاب‌شده‌ها',
+      tone: 'danger',
+      action: async () => {
+        const res = await api.bulkDeleteRegistrants({ ids: selectedRegistrants });
+        setSelectedRegistrants([]);
+        flashNotice(true, `${res.deleted} ثبت‌نام‌کننده حذف شدند.`);
+        await loadAdminData();
+      }
+    });
+  };
+
+  const requestDeleteAllRegistrants = () => {
+    requestConfirm({
+      title: 'حذف کلی تمام ثبت‌نام‌ها',
+      description: `هشدار: تمام ${registrants.length} ثبت‌نام‌کننده همراه با نتایج مسابقه و برندگان پاک خواهند شد. آیا کاملاً مطمئن هستید؟`,
+      confirmLabel: 'بله، حذف همه',
+      tone: 'danger',
+      action: async () => {
+        const res = await api.bulkDeleteRegistrants({ all: true });
+        setSelectedRegistrants([]);
+        flashNotice(true, `تمام ثبت‌نام‌ها (${res.deleted} مورد) حذف شدند.`);
+        await loadAdminData();
+      }
+    });
+  };
+
+  const handleDeleteParticipant = (p: CompetitionSession) => {
+    requestConfirm({
+      title: 'حذف شرکت‌کننده مسابقه',
+      description: `آیا از حذف نتیجه آزمون «${p.first_name} ${p.last_name}» اطمینان دارید؟ اطلاعات ثبت‌نام کاربر باقی می‌ماند.`,
+      confirmLabel: 'بله، حذف شود',
+      tone: 'danger',
+      action: async () => {
+        await api.deleteParticipant(p.id);
+        setSelectedParticipants((prev) => prev.filter((id) => id !== p.id));
+        flashNotice(true, 'رکورد شرکت‌کننده با موفقیت حذف شد.');
+        await loadAdminData();
+      }
+    });
+  };
+
+  const requestDeleteSelectedParticipants = () => {
+    if (selectedParticipants.length === 0) return;
+    requestConfirm({
+      title: `حذف ${selectedParticipants.length} شرکت‌کننده انتخاب‌شده`,
+      description: 'نتایج مسابقه و پاسخ‌های افراد انتخاب‌شده حذف می‌شود (ثبت‌نام اصلی آن‌ها باقی می‌ماند).',
+      confirmLabel: 'حذف انتخاب‌شده‌ها',
+      tone: 'danger',
+      action: async () => {
+        const res = await api.bulkDeleteParticipants({ ids: selectedParticipants });
+        setSelectedParticipants([]);
+        flashNotice(true, `${res.deleted} شرکت‌کننده حذف شدند.`);
+        await loadAdminData();
+      }
+    });
+  };
+
+  const requestDeleteAllParticipants = () => {
+    requestConfirm({
+      title: 'حذف کلی نتایج شرکت‌کنندگان',
+      description: `تمام ${participants.length} نتیجه مسابقه و پاسخ‌ها حذف می‌شوند (ثبت‌نام‌کنندگان اصلی حفظ می‌شوند). ادامه می‌دهید؟`,
+      confirmLabel: 'بله، حذف همه',
+      tone: 'danger',
+      action: async () => {
+        const res = await api.bulkDeleteParticipants({ all: true });
+        setSelectedParticipants([]);
+        flashNotice(true, `تمام نتایج مسابقه (${res.deleted} مورد) حذف شدند.`);
+        await loadAdminData();
+      }
+    });
+  };
+
+  const handleDeleteWinner = (w: Winner) => {
+    requestConfirm({
+      title: 'حذف برنده قرعه‌کشی',
+      description: `آیا از حذف «${w.first_name} ${w.last_name}» (رتبه ${w.rank}) از لیست برندگان اطمینان دارید؟`,
+      confirmLabel: 'بله، حذف شود',
+      tone: 'danger',
+      action: async () => {
+        await api.deleteWinner(w.id);
+        setSelectedWinners((prev) => prev.filter((id) => id !== w.id));
+        flashNotice(true, 'برنده موردنظر حذف شد.');
+        await loadAdminData();
+      }
+    });
+  };
+
+  const requestDeleteSelectedWinners = () => {
+    if (selectedWinners.length === 0) return;
+    requestConfirm({
+      title: `حذف ${selectedWinners.length} برنده انتخاب‌شده`,
+      description: 'برندگان انتخاب‌شده از لیست حذف می‌شوند و رتبه‌بندی باقی‌مانده‌ها به‌صورت خودکار مرتب می‌شود.',
+      confirmLabel: 'حذف انتخاب‌شده‌ها',
+      tone: 'danger',
+      action: async () => {
+        const res = await api.bulkDeleteWinners({ ids: selectedWinners });
+        setSelectedWinners([]);
+        flashNotice(true, `${res.deleted} برنده حذف شدند.`);
+        await loadAdminData();
+      }
+    });
+  };
+
+  const requestDeleteAllWinners = () => {
+    requestConfirm({
+      title: 'حذف کلی تمام برندگان',
+      description: `آیا از پاک کردن تمام ${winners.length} برنده از لیست قرعه‌کشی اطمینان دارید؟`,
+      confirmLabel: 'بله، حذف همه',
+      tone: 'danger',
+      action: async () => {
+        const res = await api.bulkDeleteWinners({ all: true });
+        setSelectedWinners([]);
+        flashNotice(true, `تمام برندگان (${res.deleted} مورد) حذف شدند.`);
+        await loadAdminData();
+      }
+    });
   };
 
   const handleTogglePresent = async (id: number, current: number) => {
@@ -319,11 +708,122 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
     loadAdminData();
   };
 
-  const handleExportExcel = () => {
-    const worksheet = XLSX.utils.json_to_sheet(registrants);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, 'Registrants');
-    XLSX.writeFile(workbook, 'cyber_event_registrants.xlsx');
+  const handleExportRegistrants = () => {
+    const headers = ['شناسه', 'نام', 'نام خانوادگی', 'موبایل', 'کد ملی', 'سازمان', 'کد بلیت', 'تاریخ ثبت‌نام', 'حضور'];
+    const rows = registrants.map((r) => [
+      r.id,
+      r.first_name,
+      r.last_name,
+      r.mobile,
+      r.national_id,
+      r.organization || '',
+      r.token,
+      r.registered_at,
+      r.present === 1 ? 'حاضر' : 'ثبت‌نام‌شده'
+    ]);
+    exportCsv(`cyber_event_registrants_${new Date().toISOString().slice(0, 10)}.csv`, headers, rows);
+  };
+
+  const handleExportQuestions = () => {
+    const headers = ['شناسه', 'متن سوال', 'نوع', 'گزینه ۱', 'گزینه ۲', 'گزینه ۳', 'گزینه ۴', 'پاسخ صحیح', 'امتیاز', 'زمان (ثانیه)', 'ترتیب', 'فعال'];
+    const rows = questions.map((q) => {
+      const opts = Array.isArray(q.options) ? q.options : [];
+      return [
+        q.id,
+        q.text,
+        q.type === 'true_false' ? 'بله / خیر' : 'چهارگزینه‌ای',
+        opts[0] || '',
+        opts[1] || '',
+        opts[2] || '',
+        opts[3] || '',
+        q.correct_answer || '',
+        q.points,
+        q.time_limit,
+        q.order_index,
+        q.active === 1 ? 'فعال' : 'غیرفعال'
+      ];
+    });
+    exportCsv(`cyber_event_questions_${new Date().toISOString().slice(0, 10)}.csv`, headers, rows);
+  };
+
+  const handleExportParticipants = () => {
+    const headers = ['شناسه', 'نام', 'نام خانوادگی', 'موبایل', 'کد ملی', 'امتیاز', 'پاسخ صحیح', 'پاسخ غلط', 'وضعیت', 'شروع', 'پایان'];
+    const rows = participants.map((p) => [
+      p.id,
+      p.first_name || '',
+      p.last_name || '',
+      p.mobile || '',
+      p.national_id || '',
+      p.score,
+      p.correct_count,
+      p.incorrect_count,
+      p.status === 'finished' ? 'پایان‌یافته' : p.status === 'in_progress' ? 'در حال آزمون' : 'در انتظار',
+      p.started_at || '',
+      p.finished_at || ''
+    ]);
+    exportCsv(`cyber_event_participants_${new Date().toISOString().slice(0, 10)}.csv`, headers, rows);
+  };
+
+  const handleExportWinners = () => {
+    const headers = ['رتبه', 'نام', 'نام خانوادگی', 'موبایل', 'کد ملی', 'عنوان جایزه', 'تاریخ قرعه‌کشی'];
+    const rows = winners.map((w) => [
+      w.rank,
+      w.first_name || '',
+      w.last_name || '',
+      w.mobile || '',
+      w.national_id || '',
+      w.prize_title || '',
+      w.drawn_at || ''
+    ]);
+    exportCsv(`cyber_event_winners_${new Date().toISOString().slice(0, 10)}.csv`, headers, rows);
+  };
+
+  const handleSectionImport = async (
+    section: 'registrants' | 'questions' | 'participants' | 'winners',
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setSectionImporting(section);
+    try {
+      const records = await parseTableFile(file);
+      if (section === 'registrants') {
+        const res = await api.importRegistrants(mapRegistrantRows(records));
+        const errHint = res.errors?.[0] ? ` (${res.errors[0]})` : '';
+        flashNotice(
+          res.added > 0 || res.updated > 0,
+          `ایمپورت ثبت‌نام‌ها: ${res.added} جدید، ${res.updated} بروزرسانی، ${res.skipped} رد شده${errHint}`
+        );
+      } else if (section === 'questions') {
+        const res = await api.importQuestions(mapQuestionRows(records));
+        const errHint = res.errors?.[0] ? ` (${res.errors[0]})` : '';
+        flashNotice(
+          res.added > 0 || res.updated > 0,
+          `ایمپورت سوالات: ${res.added} جدید، ${res.updated} بروزرسانی، ${res.skipped} رد شده${errHint}`
+        );
+      } else if (section === 'participants') {
+        const res = await api.importParticipants(mapParticipantRows(records));
+        const errHint = res.errors?.[0] ? ` (${res.errors[0]})` : '';
+        flashNotice(
+          res.added > 0 || res.updated > 0,
+          `ایمپورت نتایج مسابقه: ${res.added} جدید، ${res.updated} بروزرسانی، ${res.skipped} رد شده${errHint}`
+        );
+      } else if (section === 'winners') {
+        const res = await api.importWinners(mapWinnerRows(records));
+        const errHint = res.errors?.[0] ? ` (${res.errors[0]})` : '';
+        flashNotice(
+          res.added > 0,
+          `ایمپورت برندگان: ${res.added} جدید، ${res.skipped} رد شده${errHint}`
+        );
+      }
+      await loadAdminData();
+    } catch (err: any) {
+      flashNotice(false, err?.response?.data?.error || err?.message || 'خطا در خواندن یا ایمپورت فایل.');
+    } finally {
+      setSectionImporting(null);
+    }
   };
 
   const handleSaveQuestion = async (e: React.FormEvent) => {
@@ -373,36 +873,141 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
     setShowQuestionModal(true);
   };
 
-  const handleDeleteQuestion = async (id: number) => {
-    if (confirm('آیا از حذف این سوال اطمینان دارید؟')) {
-      await api.deleteQuestion(id);
-      flashNotice(true, 'سوال با موفقیت حذف شد.');
-      loadAdminData();
-    }
+  const handleDeleteQuestion = (q: Question) => {
+    requestConfirm({
+      title: 'حذف سوال مسابقه',
+      description: 'آیا از حذف این سوال و پاسخ‌های ثبت‌شده برای آن اطمینان دارید؟',
+      confirmLabel: 'بله، حذف شود',
+      tone: 'danger',
+      action: async () => {
+        await api.deleteQuestion(q.id);
+        setSelectedQuestions((prev) => prev.filter((id) => id !== q.id));
+        flashNotice(true, 'سوال با موفقیت حذف شد.');
+        await loadAdminData();
+      }
+    });
+  };
+
+  const requestDeleteSelectedQuestions = () => {
+    if (selectedQuestions.length === 0) return;
+    requestConfirm({
+      title: `حذف ${selectedQuestions.length} سوال انتخاب‌شده`,
+      description: 'سوالات انتخاب‌شده و پاسخ‌های ثبت‌شده برای آن‌ها حذف خواهند شد.',
+      confirmLabel: 'حذف انتخاب‌شده‌ها',
+      tone: 'danger',
+      action: async () => {
+        const res = await api.bulkDeleteQuestions({ ids: selectedQuestions });
+        setSelectedQuestions([]);
+        flashNotice(true, `${res.deleted} سوال حذف شدند.`);
+        await loadAdminData();
+      }
+    });
+  };
+
+  const requestDeleteAllQuestions = () => {
+    requestConfirm({
+      title: 'حذف کلی تمام سوالات',
+      description: `آیا از حذف تمام ${questions.length} سوال مسابقه اطمینان دارید؟`,
+      confirmLabel: 'بله، حذف همه',
+      tone: 'danger',
+      action: async () => {
+        const res = await api.bulkDeleteQuestions({ all: true });
+        setSelectedQuestions([]);
+        flashNotice(true, `تمام سوالات (${res.deleted} مورد) حذف شدند.`);
+        await loadAdminData();
+      }
+    });
   };
 
   const handleStartCompetition = async () => {
+    setLiveActionBusy(true);
     try {
       const res = await api.startCompetition();
       if (res.success) {
-        flashNotice(true, 'مسابقه آنلاین با موفقیت آغاز شد.');
-        loadAdminData();
+        flashNotice(true, res.message || 'مسابقه آنلاین با موفقیت آغاز شد.');
+        await loadAdminData();
       }
     } catch (err: any) {
       flashNotice(false, err.response?.data?.error || 'خطا در شروع مسابقه.');
+    } finally {
+      setLiveActionBusy(false);
+    }
+  };
+
+  const handleNextQuestion = async () => {
+    setLiveActionBusy(true);
+    try {
+      const res = await api.nextCompetitionQuestion();
+      if (res.success) {
+        flashNotice(
+          true,
+          res.finished ? 'تمام سوالات به پایان رسید و مسابقه خاتمه یافت.' : 'سوال بعدی فعال شد.'
+        );
+        await loadAdminData();
+      }
+    } catch (err: any) {
+      flashNotice(false, err.response?.data?.error || 'خطا در رفتن به سوال بعدی.');
+    } finally {
+      setLiveActionBusy(false);
+    }
+  };
+
+  const handleDrawCurrentQuestion = async () => {
+    setLiveActionBusy(true);
+    try {
+      const res = await api.drawCurrentQuestionWinner();
+      if (res.success) {
+        flashNotice(
+          true,
+          res.winner
+            ? `برنده این سوال: ${res.winner.first_name} ${res.winner.last_name}`
+            : 'زمان سوال بسته شد؛ هیچ پاسخ‌دهنده صحیح واجد شرایطی نبود.'
+        );
+        await loadAdminData();
+      }
+    } catch (err: any) {
+      flashNotice(false, err.response?.data?.error || 'خطا در قرعه‌کشی این سوال.');
+    } finally {
+      setLiveActionBusy(false);
+    }
+  };
+
+  const handleResetCompetition = async () => {
+    setLiveActionBusy(true);
+    try {
+      const res = await api.resetCompetition();
+      if (res.success) {
+        flashNotice(true, res.message || 'وضعیت مسابقه به حالت انتظار بازگشت.');
+        await loadAdminData();
+      }
+    } catch (err: any) {
+      flashNotice(false, err.response?.data?.error || 'خطا در بازنشانی مسابقه.');
+    } finally {
+      setLiveActionBusy(false);
     }
   };
 
   const handleFinishCompetition = async () => {
+    setLiveActionBusy(true);
     try {
       const res = await api.finishCompetition();
       if (res.success) {
         flashNotice(true, 'مسابقه آنلاین با موفقیت پایان یافت.');
-        loadAdminData();
+        await loadAdminData();
       }
     } catch (err: any) {
       flashNotice(false, err.response?.data?.error || 'خطا در پایان مسابقه.');
+    } finally {
+      setLiveActionBusy(false);
     }
+  };
+
+  const formatCountdown = (endsAtIso?: string | null) => {
+    if (!endsAtIso) return '00:00';
+    const secs = Math.max(0, Math.ceil((Date.parse(endsAtIso) - adminClockTick) / 1000));
+    const m = Math.floor(secs / 60);
+    const s = secs % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   };
 
   if (!isAdminLoggedIn) {
@@ -415,7 +1020,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
           <h2 className="text-2xl font-black text-slate-900 dark:text-white text-center mb-2">
             ورود به پنل مدیریت
           </h2>
-          <p className="text-slate-600 dark:text-slate-400 text-sm text-center mb-8">
+          <p className="text-slate-600 dark:text-slate-400 text-sm text-center mb-8 leading-relaxed">
             لطفاً نام کاربری و رمز عبور مدیریت را وارد کنید.
           </p>
 
@@ -431,6 +1036,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
               <label className={labelClass}>نام کاربری</label>
               <input
                 type="text"
+                autoComplete="username"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 className={inputClass}
@@ -441,6 +1047,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
               <label className={labelClass}>رمز عبور</label>
               <input
                 type="password"
+                autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className={inputClass}
@@ -464,8 +1071,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
           {/* Minimal Sidebar Label */}
           <div className="hidden lg:flex items-center gap-2.5 px-3 pt-1 pb-4 mb-2 border-b border-slate-100 dark:border-white/5">
             <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#e14974] to-[#f4824f] text-white flex items-center justify-center shrink-0 overflow-hidden shadow-sm">
-              {settings?.header_logo_url ? (
-                <img src={settings.header_logo_url} alt="" className="w-full h-full object-contain p-1 bg-white/95" />
+              {safeImageUrl(settings?.header_logo_url) ? (
+                <img src={safeImageUrl(settings?.header_logo_url)} alt="" className="w-full h-full object-contain p-1 bg-white/95" />
               ) : (
                 <SolarIcon name={settings?.header_icon || 'shield'} className="w-4 h-4" />
               )}
@@ -529,72 +1136,360 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
           )}
 
           {/* Dashboard Page */}
-          {activeTab === 'dashboard' && stats && (
-            <div className="space-y-5">
-              <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
-                {[
-                  { label: 'کل ثبت‌نام‌ها', value: stats.totalRegistrants, tone: 'text-slate-900 dark:text-white' },
-                  { label: 'ثبت‌نام امروز', value: stats.todayRegistrants, tone: 'text-[#e14974] dark:text-rose-400' },
-                  { label: 'شرکت‌کنندگان مسابقه', value: stats.totalParticipants, tone: 'text-amber-600 dark:text-amber-400' },
-                  { label: 'واجد شرایط قرعه‌کشی', value: stats.eligibleCount, tone: 'text-emerald-600 dark:text-emerald-400' },
-                ].map((kpi) => (
-                  <div key={kpi.label} className={cardClass}>
-                    <span className="text-xs text-slate-500 dark:text-slate-400 block mb-2">{kpi.label}</span>
-                    <span className={`text-3xl sm:text-4xl font-black tabular-nums ${kpi.tone}`}>
-                      {kpi.value}
-                    </span>
-                  </div>
-                ))}
-              </div>
+          {activeTab === 'dashboard' && stats && (() => {
+            const compMode = settings?.competition_mode || 'timed_quiz';
+            const compStatus = settings?.competition_status || 'waiting';
+            const liveQ = stats.currentLiveQuestion;
+            const thresholdLabel = settings
+              ? `${Number(settings.min_passing_score ?? 0)} ${settings.passing_score_mode === 'points' ? 'امتیاز' : 'درصد'}`
+              : '—';
+            const isLastLiveQuestion =
+              liveQ && liveQ.index + 1 >= liveQ.total_questions;
 
-              <div className={cardClass}>
-                <h3 className="text-lg font-black text-slate-900 dark:text-white mb-4">
-                  کنترل زنده مسابقه
-                </h3>
-                <div className="flex flex-wrap gap-3 items-center">
-                  <div className="text-sm text-slate-600 dark:text-slate-300 me-3">
-                    وضعیت فعلی:{' '}
-                    <strong className="text-[#e14974] dark:text-rose-400">
-                      {settings?.competition_status === 'running' ? 'در حال برگزاری' : settings?.competition_status === 'finished' ? 'پایان یافته' : 'در حال انتظار'}
-                    </strong>
+            return (
+              <div className="space-y-5">
+                <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+                  {[
+                    { label: 'کل ثبت‌نام‌ها', value: stats.totalRegistrants, tone: 'text-slate-900 dark:text-white' },
+                    { label: 'ثبت‌نام امروز', value: stats.todayRegistrants, tone: 'text-[#e14974] dark:text-rose-400' },
+                    { label: 'شرکت‌کنندگان مسابقه', value: stats.totalParticipants, tone: 'text-amber-600 dark:text-amber-400' },
+                    { label: 'واجد شرایط قرعه‌کشی', value: stats.eligibleCount, tone: 'text-emerald-600 dark:text-emerald-400' },
+                  ].map((kpi) => (
+                    <div key={kpi.label} className={cardClass}>
+                      <span className="text-xs text-slate-500 dark:text-slate-400 block mb-2">{kpi.label}</span>
+                      <span className={`text-3xl sm:text-4xl font-black tabular-nums ${kpi.tone}`}>
+                        {kpi.value}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                <div className={`${cardClass} space-y-5`}>
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h3 className="text-lg font-black text-slate-900 dark:text-white">
+                        کنترل زنده مسابقه
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 tabular-nums">
+                        <span>
+                          حالت:{' '}
+                          <strong className="text-slate-800 dark:text-slate-200">
+                            {compMode === 'live_question_draw' ? 'سوال‌به‌سوال با قرعه‌کشی فوری' : 'آزمون زمان‌دار کامل'}
+                          </strong>
+                        </span>
+                        <span className="text-slate-300 dark:text-slate-700">·</span>
+                        <span>
+                          وضعیت:{' '}
+                          <strong className={compStatus === 'running' ? 'text-emerald-600 dark:text-emerald-400' : compStatus === 'finished' ? 'text-slate-700 dark:text-slate-300' : 'text-[#e14974] dark:text-rose-400'}>
+                            {compStatus === 'running' ? 'در حال برگزاری' : compStatus === 'finished' ? 'پایان یافته' : 'در حال انتظار'}
+                          </strong>
+                        </span>
+                        <span className="text-slate-300 dark:text-slate-700">·</span>
+                        <span>سوالات فعال: <strong className="text-slate-900 dark:text-white">{stats.totalQuestions ?? 0}</strong></span>
+                        <span className="text-slate-300 dark:text-slate-700">·</span>
+                        <span>جمع امتیاز: <strong className="text-slate-900 dark:text-white">{stats.totalPossibleScore ?? 0}</strong></span>
+                        <span className="text-slate-300 dark:text-slate-700">·</span>
+                        <span>حد نصاب: <strong className="text-slate-900 dark:text-white">{thresholdLabel}</strong></span>
+                        <span className="text-slate-300 dark:text-slate-700">·</span>
+                        <span>برندگان: <strong className="text-[#e14974] dark:text-rose-400">{stats.winnerCount ?? 0} از {settings?.prize_count ?? 5}</strong></span>
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('settings');
+                        setSettingsSubTab('competition');
+                      }}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#e14974] dark:text-rose-400 hover:underline cursor-pointer"
+                    >
+                      <SolarIcon name="settings" className="w-4 h-4" />
+                      <span>تغییر تنظیمات مسابقه</span>
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleStartCompetition}
-                    className="bg-emerald-600 hover:bg-emerald-500 text-white px-6 py-2.5 rounded-full font-bold text-sm transition-all shadow-sm cursor-pointer"
-                  >
-                    شروع مسابقه آنلاین
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleFinishCompetition}
-                    className="bg-slate-900 dark:bg-slate-800 hover:bg-red-600 text-white px-6 py-2.5 rounded-full font-bold text-sm transition-all shadow-sm cursor-pointer"
-                  >
-                    پایان مسابقه آنلاین
-                  </button>
+
+                  {/* Mode 1: Timed Quiz Controls */}
+                  {compMode === 'timed_quiz' && (
+                    <div className="space-y-4">
+                      {compStatus === 'running' && settings?.competition_ends_at && (
+                        <div className="p-4 rounded-2xl bg-rose-500/8 border border-rose-500/20 flex flex-wrap items-center justify-between gap-3 text-sm">
+                          <span className="text-slate-700 dark:text-slate-200 font-medium">
+                            زمان باقی‌مانده آزمون (همگام با تمام کاربران):
+                          </span>
+                          <span className="text-xl font-black text-[#e14974] dark:text-rose-400 tabular-nums" dir="ltr">
+                            {formatCountdown(settings.competition_ends_at)}
+                          </span>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap gap-2.5 items-center">
+                        <button
+                          type="button"
+                          disabled={liveActionBusy}
+                          onClick={() =>
+                            requestConfirm({
+                              title: compStatus === 'running' ? 'شروع مجدد تایمر آزمون' : 'شروع مسابقه زمان‌دار',
+                              description:
+                                compStatus === 'running'
+                                  ? 'تایمر آزمون برای تمام کاربران از ابتدا شروع می‌شود. ادامه می‌دهید؟'
+                                  : `مسابقه زمان‌دار برای تمام شرکت‌کنندگان با مدت ${Math.max(1, Math.round(Number(settings?.quiz_duration_seconds || 300) / 60))} دقیقه آغاز می‌شود.`,
+                              confirmLabel: compStatus === 'running' ? 'شروع مجدد' : 'شروع مسابقه',
+                              tone: 'success',
+                              icon: 'trophy',
+                              action: handleStartCompetition,
+                            })
+                          }
+                          className="bg-emerald-600 hover:bg-emerald-500 text-white px-6 py-2.5 rounded-full font-bold text-sm transition-all shadow-sm cursor-pointer disabled:opacity-50"
+                        >
+                          {compStatus === 'running' ? 'شروع مجدد تایمر' : 'شروع مسابقه زمان‌دار'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={liveActionBusy || compStatus === 'finished'}
+                          onClick={() =>
+                            requestConfirm({
+                              title: 'پایان مسابقه آنلاین',
+                              description: 'با پایان مسابقه، زمان پاسخ‌دهی تمام کاربران بلافاصله بسته و نتایج نهایی ثبت می‌شود.',
+                              confirmLabel: 'پایان مسابقه',
+                              tone: 'warning',
+                              icon: 'alert-circle',
+                              action: handleFinishCompetition,
+                            })
+                          }
+                          className="bg-slate-900 dark:bg-slate-800 hover:bg-red-600 text-white px-6 py-2.5 rounded-full font-bold text-sm transition-all shadow-sm cursor-pointer disabled:opacity-40"
+                        >
+                          پایان مسابقه
+                        </button>
+                        <button
+                          type="button"
+                          disabled={liveActionBusy}
+                          onClick={() =>
+                            requestConfirm({
+                              title: 'بازنشانی مسابقه به حالت انتظار',
+                              description: 'وضعیت مسابقه و تایمر فعال به حالت انتظار برمی‌گردد تا دوباره آماده شروع شود.',
+                              confirmLabel: 'بازنشانی',
+                              tone: 'danger',
+                              icon: 'clock',
+                              action: handleResetCompetition,
+                            })
+                          }
+                          className="bg-slate-100 dark:bg-slate-800/80 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 px-5 py-2.5 rounded-full font-semibold text-sm transition-all cursor-pointer disabled:opacity-50"
+                        >
+                          بازنشانی به انتظار
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Mode 2: Live Question-by-Question + Instant Draw Controls */}
+                  {compMode === 'live_question_draw' && (
+                    <div className="space-y-4">
+                      {liveQ && compStatus !== 'waiting' && (
+                        <div className="p-5 rounded-2xl bg-slate-50/90 dark:bg-slate-950/60 border border-slate-200/80 dark:border-white/10 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="font-bold text-[#e14974] dark:text-rose-400 tabular-nums">
+                              سوال {liveQ.index + 1} از {liveQ.total_questions}
+                              <span className="mx-2 text-slate-300 dark:text-slate-700">·</span>
+                              {liveQ.phase === 'answering'
+                                ? 'در حال دریافت پاسخ'
+                                : liveQ.phase === 'drawn'
+                                  ? 'قرعه‌کشی انجام شد'
+                                  : liveQ.phase === 'review'
+                                    ? 'بدون برنده واجد شرایط'
+                                    : 'پایان‌یافته'}
+                            </span>
+                            {liveQ.phase === 'answering' && liveQ.ends_at && (
+                              <span className="font-black text-base text-[#e14974] dark:text-rose-400 tabular-nums" dir="ltr">
+                                {formatCountdown(liveQ.ends_at)}
+                              </span>
+                            )}
+                          </div>
+                          <p className="font-bold text-slate-900 dark:text-white text-sm sm:text-base leading-relaxed">
+                            {liveQ.question?.text}
+                          </p>
+                          <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                            <span>پاسخ‌های ثبت‌شده: <strong className="text-slate-900 dark:text-white">{liveQ.stats?.total_answered ?? 0}</strong></span>
+                            <span>صحیح: <strong className="text-emerald-600 dark:text-emerald-400">{liveQ.stats?.correct_count ?? 0}</strong></span>
+                            <span>واجد شرایط قرعه‌کشی: <strong className="text-[#e14974] dark:text-rose-400">{liveQ.stats?.eligible_count ?? 0}</strong></span>
+                            <span>کاربران آنلاین: <strong className="text-slate-900 dark:text-white">{liveQ.stats?.connected_count ?? 0}</strong></span>
+                          </div>
+
+                          {liveQ.winner && (
+                            <div className="mt-2 p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex flex-wrap items-center justify-between gap-3">
+                              <div className="space-y-0.5">
+                                <div className="text-xs font-bold text-emerald-700 dark:text-emerald-400">
+                                  {liveQ.winner.prize_title}
+                                </div>
+                                <div className="text-base font-black text-slate-900 dark:text-white">
+                                  {liveQ.winner.first_name} {liveQ.winner.last_name}
+                                </div>
+                                <div className="text-xs text-slate-600 dark:text-slate-300 flex flex-wrap gap-x-3 gap-y-0.5">
+                                  {liveQ.winner.organization && <span>محل ثبت‌نام: <strong>{liveQ.winner.organization}</strong></span>}
+                                  <span className="tabular-nums" dir="ltr"><strong>{liveQ.winner.mobile}</strong></span>
+                                  {liveQ.winner.selected_answer && (
+                                    <span>پاسخ: <strong className="text-emerald-700 dark:text-emerald-400">{liveQ.winner.selected_answer}</strong></span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap gap-2.5 items-center">
+                        <button
+                          type="button"
+                          disabled={liveActionBusy}
+                          onClick={() =>
+                            requestConfirm({
+                              title: compStatus === 'running' ? 'شروع مجدد از سوال ۱' : 'شروع مسابقه سوال‌به‌سوال',
+                              description: 'سوال اول برای تمام کاربران آنلاین نمایش داده می‌شود و تایمر پاسخ‌دهی آغاز خواهد شد.',
+                              confirmLabel: 'شروع مسابقه',
+                              tone: 'success',
+                              icon: 'trophy',
+                              action: handleStartCompetition,
+                            })
+                          }
+                          className="bg-emerald-600 hover:bg-emerald-500 text-white px-6 py-2.5 rounded-full font-bold text-sm transition-all shadow-sm cursor-pointer disabled:opacity-50"
+                        >
+                          {compStatus === 'running' ? 'شروع مجدد از سوال ۱' : 'شروع مسابقه (سوال ۱)'}
+                        </button>
+
+                        {compStatus === 'running' && liveQ?.phase === 'answering' && (
+                          <button
+                            type="button"
+                            disabled={liveActionBusy}
+                            onClick={() =>
+                              requestConfirm({
+                                title: 'پایان زمان و قرعه‌کشی این سوال',
+                                description: 'پاسخ‌دهی به سوال فعلی بسته می‌شود و همین لحظه برنده از بین پاسخ‌دهندگان صحیح انتخاب خواهد شد.',
+                                confirmLabel: 'پایان زمان و قرعه‌کشی',
+                                tone: 'primary',
+                                icon: 'gift',
+                                action: handleDrawCurrentQuestion,
+                              })
+                            }
+                            className="bg-gradient-to-l from-[#e14974] to-[#f4824f] text-white px-6 py-2.5 rounded-full font-bold text-sm transition-all shadow-sm cursor-pointer disabled:opacity-50"
+                          >
+                            پایان زمان و قرعه‌کشی همین سوال
+                          </button>
+                        )}
+
+                        {compStatus === 'running' && liveQ && liveQ.phase !== 'answering' && (
+                          <button
+                            type="button"
+                            disabled={liveActionBusy}
+                            onClick={() =>
+                              requestConfirm({
+                                title: isLastLiveQuestion ? 'پایان مسابقه زنده' : `نمایش سوال ${liveQ.index + 2}`,
+                                description: isLastLiveQuestion
+                                  ? 'این آخرین سوال بود؛ با تایید، مسابقه به پایان می‌رسد.'
+                                  : `سوال ${liveQ.index + 2} بلافاصله برای تمام کاربران آنلاین نمایش داده می‌شود.`,
+                                confirmLabel: isLastLiveQuestion ? 'پایان مسابقه' : 'ارسال سوال بعدی',
+                                tone: isLastLiveQuestion ? 'warning' : 'primary',
+                                icon: isLastLiveQuestion ? 'award' : 'sparkles',
+                                action: handleNextQuestion,
+                              })
+                            }
+                            className="bg-gradient-to-l from-[#e14974] to-[#f4824f] text-white px-6 py-2.5 rounded-full font-bold text-sm transition-all shadow-sm cursor-pointer disabled:opacity-50"
+                          >
+                            {isLastLiveQuestion ? 'پایان مسابقه' : `سوال بعدی (${liveQ.index + 2})`}
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={liveActionBusy || compStatus === 'finished'}
+                          onClick={() =>
+                            requestConfirm({
+                              title: 'پایان مسابقه آنلاین',
+                              description: 'آیا می‌خواهید مسابقه زنده همین الان خاتمه یابد؟',
+                              confirmLabel: 'پایان مسابقه',
+                              tone: 'warning',
+                              icon: 'alert-circle',
+                              action: handleFinishCompetition,
+                            })
+                          }
+                          className="bg-slate-900 dark:bg-slate-800 hover:bg-red-600 text-white px-5 py-2.5 rounded-full font-bold text-sm transition-all shadow-sm cursor-pointer disabled:opacity-40"
+                        >
+                          پایان مسابقه
+                        </button>
+                        <button
+                          type="button"
+                          disabled={liveActionBusy}
+                          onClick={() =>
+                            requestConfirm({
+                              title: 'بازنشانی مسابقه به حالت انتظار',
+                              description: 'وضعیت فعلی و سوال فعال بازنشانی می‌شود و کاربران به صفحه انتظار برمی‌گردند.',
+                              confirmLabel: 'بازنشانی',
+                              tone: 'danger',
+                              icon: 'clock',
+                              action: handleResetCompetition,
+                            })
+                          }
+                          className="bg-slate-100 dark:bg-slate-800/80 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 px-5 py-2.5 rounded-full font-semibold text-sm transition-all cursor-pointer disabled:opacity-50"
+                        >
+                          بازنشانی به انتظار
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* Registrants Page */}
           {activeTab === 'registrants' && (
             <div className={cardClass}>
-              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 mb-6">
+              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 mb-5">
                 <h3 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
                   مدیریت ثبت‌نام‌کنندگان{' '}
                   <span className="text-sm font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
                     ({registrants.length})
                   </span>
                 </h3>
-                <button
-                  type="button"
-                  onClick={handleExportExcel}
-                  className="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 text-white px-5 py-2.5 rounded-full text-sm font-bold transition-all shadow-sm cursor-pointer"
-                >
-                  <SolarIcon name="download" className="w-4 h-4" />
-                  <span>خروجی اکسل</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-2 bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 px-4 py-2.5 rounded-full text-xs sm:text-sm font-bold transition-all shadow-sm cursor-pointer whitespace-nowrap">
+                    <SolarIcon name="upload" className="w-4 h-4" />
+                    <span>{sectionImporting === 'registrants' ? 'در حال ایمپورت...' : 'ایمپورت فایل'}</span>
+                    <input
+                      type="file"
+                      accept=".xlsx,.csv,.tsv"
+                      onChange={(e) => handleSectionImport('registrants', e)}
+                      disabled={sectionImporting === 'registrants'}
+                      className="hidden"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleExportRegistrants}
+                    className="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2.5 rounded-full text-xs sm:text-sm font-bold transition-all shadow-sm cursor-pointer whitespace-nowrap"
+                  >
+                    <SolarIcon name="download" className="w-4 h-4" />
+                    <span>خروجی اکسل</span>
+                  </button>
+                  {selectedRegistrants.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={requestDeleteSelectedRegistrants}
+                      className="inline-flex items-center gap-1.5 bg-red-600 hover:bg-red-500 text-white px-4 py-2.5 rounded-full text-xs sm:text-sm font-bold transition-all shadow-sm cursor-pointer whitespace-nowrap tabular-nums"
+                    >
+                      <SolarIcon name="trash" className="w-4 h-4" />
+                      <span>حذف انتخاب‌شده ({selectedRegistrants.length})</span>
+                    </button>
+                  )}
+                  {registrants.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={requestDeleteAllRegistrants}
+                      className="inline-flex items-center gap-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 px-4 py-2.5 rounded-full text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <SolarIcon name="trash" className="w-4 h-4" />
+                      <span>حذف همه</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               {registrants.length === 0 ? (
@@ -606,6 +1501,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                   <table className="w-full text-start text-sm">
                     <thead className="bg-slate-50/90 dark:bg-slate-950/60 text-slate-600 dark:text-slate-400 border-b border-slate-200/80 dark:border-white/10">
                       <tr>
+                        <th className="p-3.5 w-10">
+                          <input
+                            type="checkbox"
+                            checked={registrants.length > 0 && selectedRegistrants.length === registrants.length}
+                            onChange={() =>
+                              toggleAllIds(
+                                setSelectedRegistrants,
+                                registrants.map((r) => r.id),
+                                selectedRegistrants
+                              )
+                            }
+                            aria-label="انتخاب همه ثبت‌نام‌کنندگان"
+                            className="w-4 h-4 accent-[#e14974] rounded cursor-pointer"
+                          />
+                        </th>
                         <th className="p-3.5 font-semibold whitespace-nowrap">نام و نام خانوادگی</th>
                         <th className="p-3.5 font-semibold whitespace-nowrap">سازمان / دستگاه</th>
                         <th className="p-3.5 font-semibold whitespace-nowrap">شماره موبایل</th>
@@ -616,40 +1526,59 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                      {registrants.map((reg) => (
-                        <tr key={reg.id} className="hover:bg-rose-50/40 dark:hover:bg-white/5 transition-colors">
-                          <td className="p-3.5 font-bold text-slate-900 dark:text-white whitespace-nowrap">
-                            {reg.first_name} {reg.last_name}
-                          </td>
-                          <td className="p-3.5 text-slate-700 dark:text-slate-300">{reg.organization}</td>
-                          <td className="p-3.5 text-[#e14974] dark:text-rose-400 tabular-nums whitespace-nowrap">{reg.mobile}</td>
-                          <td className="p-3.5 text-slate-700 dark:text-slate-300 tabular-nums whitespace-nowrap">{reg.national_id}</td>
-                          <td className="p-3.5 text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">{reg.token.substring(0, 10)}...</td>
-                          <td className="p-3.5">
-                            <button
-                              type="button"
-                              onClick={() => handleTogglePresent(reg.id, reg.present)}
-                              className={`px-3.5 py-1 rounded-full text-xs font-semibold cursor-pointer transition-colors ${
-                                reg.present === 1
-                                  ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400'
-                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                              }`}
-                            >
-                              {reg.present === 1 ? 'حاضر' : 'غایب'}
-                            </button>
-                          </td>
-                          <td className="p-3.5">
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteRegistrant(reg.id)}
-                              className="p-2 bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 rounded-xl transition-colors cursor-pointer"
-                              title="حذف"
-                            >
-                              <SolarIcon name="trash" className="w-4 h-4" />
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                      {registrants.map((reg) => {
+                        const checked = selectedRegistrants.includes(reg.id);
+                        return (
+                          <tr
+                            key={reg.id}
+                            className={`transition-colors ${
+                              checked
+                                ? 'bg-rose-500/8 dark:bg-rose-500/12'
+                                : 'hover:bg-rose-50/40 dark:hover:bg-white/5'
+                            }`}
+                          >
+                            <td className="p-3.5">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleIdInList(setSelectedRegistrants, reg.id)}
+                                aria-label={`انتخاب ${reg.first_name} ${reg.last_name}`}
+                                className="w-4 h-4 accent-[#e14974] rounded cursor-pointer"
+                              />
+                            </td>
+                            <td className="p-3.5 font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                              {reg.first_name} {reg.last_name}
+                            </td>
+                            <td className="p-3.5 text-slate-700 dark:text-slate-300">{reg.organization}</td>
+                            <td className="p-3.5 text-[#e14974] dark:text-rose-400 tabular-nums whitespace-nowrap">{reg.mobile}</td>
+                            <td className="p-3.5 text-slate-700 dark:text-slate-300 tabular-nums whitespace-nowrap">{reg.national_id}</td>
+                            <td className="p-3.5 text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">{reg.token.substring(0, 10)}...</td>
+                            <td className="p-3.5">
+                              <button
+                                type="button"
+                                onClick={() => handleTogglePresent(reg.id, reg.present)}
+                                className={`px-3.5 py-1 rounded-full text-xs font-semibold cursor-pointer transition-colors ${
+                                  reg.present === 1
+                                    ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400'
+                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                                }`}
+                              >
+                                {reg.present === 1 ? 'حاضر' : 'غایب'}
+                              </button>
+                            </td>
+                            <td className="p-3.5">
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteRegistrant(reg)}
+                                className="p-2 bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 rounded-xl transition-colors cursor-pointer"
+                                title="حذف"
+                              >
+                                <SolarIcon name="trash" className="w-4 h-4" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -660,67 +1589,140 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
           {/* Questions Page */}
           {activeTab === 'questions' && (
             <div className={cardClass}>
-              <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
+              <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
                 <h3 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
                   مدیریت سوالات مسابقه{' '}
                   <span className="text-sm font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
                     ({questions.length})
                   </span>
                 </h3>
-                <button type="button" onClick={openNewQuestion} className={primaryBtnClass}>
-                  <SolarIcon name="plus" className="w-4 h-4" />
-                  <span>افزودن سوال جدید</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-2 bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 px-4 py-2.5 rounded-full text-xs sm:text-sm font-bold transition-all shadow-sm cursor-pointer whitespace-nowrap">
+                    <SolarIcon name="upload" className="w-4 h-4" />
+                    <span>{sectionImporting === 'questions' ? 'در حال ایمپورت...' : 'ایمپورت'}</span>
+                    <input
+                      type="file"
+                      accept=".xlsx,.csv,.tsv"
+                      onChange={(e) => handleSectionImport('questions', e)}
+                      disabled={sectionImporting === 'questions'}
+                      className="hidden"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleExportQuestions}
+                    className="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2.5 rounded-full text-xs sm:text-sm font-bold transition-all shadow-sm cursor-pointer whitespace-nowrap"
+                  >
+                    <SolarIcon name="download" className="w-4 h-4" />
+                    <span>خروجی</span>
+                  </button>
+                  {selectedQuestions.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={requestDeleteSelectedQuestions}
+                      className="inline-flex items-center gap-1.5 bg-red-600 hover:bg-red-500 text-white px-4 py-2.5 rounded-full text-xs sm:text-sm font-bold transition-all shadow-sm cursor-pointer whitespace-nowrap tabular-nums"
+                    >
+                      <SolarIcon name="trash" className="w-4 h-4" />
+                      <span>حذف انتخاب‌شده ({selectedQuestions.length})</span>
+                    </button>
+                  )}
+                  {questions.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={requestDeleteAllQuestions}
+                      className="inline-flex items-center gap-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 px-4 py-2.5 rounded-full text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <SolarIcon name="trash" className="w-4 h-4" />
+                      <span>حذف همه</span>
+                    </button>
+                  )}
+                  <button type="button" onClick={openNewQuestion} className={primaryBtnClass}>
+                    <SolarIcon name="plus" className="w-4 h-4" />
+                    <span>افزودن سوال جدید</span>
+                  </button>
+                </div>
               </div>
 
+              {questions.length > 0 && (
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 mb-4 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={questions.length > 0 && selectedQuestions.length === questions.length}
+                    onChange={() =>
+                      toggleAllIds(
+                        setSelectedQuestions,
+                        questions.map((q) => q.id),
+                        selectedQuestions
+                      )
+                    }
+                    className="w-4 h-4 accent-[#e14974] rounded cursor-pointer"
+                  />
+                  <span>انتخاب همه سوالات</span>
+                </label>
+              )}
+
               <div className="space-y-4">
-                {questions.map((q, idx) => (
-                  <div
-                    key={q.id}
-                    className="border-b border-slate-100 dark:border-white/5 pb-5 last:border-b-0 last:pb-0 flex flex-col md:flex-row items-start md:items-center justify-between gap-4"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs text-[#e14974] dark:text-rose-400 font-semibold mb-1.5 tabular-nums">
-                        سوال {idx + 1} · {q.type === 'true_false' ? 'بله / خیر' : 'چهارگزینه‌ای'} · امتیاز: {q.points} · زمان: {q.time_limit} ثانیه
+                {questions.map((q, idx) => {
+                  const checked = selectedQuestions.includes(q.id);
+                  return (
+                    <div
+                      key={q.id}
+                      className={`border-b border-slate-100 dark:border-white/5 pb-5 last:border-b-0 last:pb-0 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 rounded-2xl transition-colors ${
+                        checked ? 'bg-rose-500/8 dark:bg-rose-500/12 p-3 -mx-3' : ''
+                      }`}
+                    >
+                      <div className="flex items-start gap-3 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleIdInList(setSelectedQuestions, q.id)}
+                          aria-label={`انتخاب سوال ${idx + 1}`}
+                          className="w-4 h-4 accent-[#e14974] rounded mt-1 shrink-0 cursor-pointer"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs text-[#e14974] dark:text-rose-400 font-semibold mb-1.5 tabular-nums">
+                            سوال {idx + 1} · {q.type === 'true_false' ? 'بله / خیر' : 'چهارگزینه‌ای'} · امتیاز: {q.points} · زمان: {q.time_limit} ثانیه
+                          </div>
+                          <h4 className="text-slate-900 dark:text-white font-bold text-sm sm:text-base mb-3 leading-relaxed">
+                            {q.text}
+                          </h4>
+                          <div className="flex flex-wrap gap-2">
+                            {Array.isArray(q.options) && q.options.map((opt, oIdx) => (
+                              <span
+                                key={oIdx}
+                                className={`text-xs px-3 py-1 rounded-xl border ${
+                                  opt === q.correct_answer
+                                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-400 font-bold'
+                                    : 'bg-slate-50 dark:bg-slate-950/60 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+                                }`}
+                              >
+                                {opt}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
                       </div>
-                      <h4 className="text-slate-900 dark:text-white font-bold text-sm sm:text-base mb-3 leading-relaxed">
-                        {q.text}
-                      </h4>
-                      <div className="flex flex-wrap gap-2">
-                        {Array.isArray(q.options) && q.options.map((opt, oIdx) => (
-                          <span
-                            key={oIdx}
-                            className={`text-xs px-3 py-1 rounded-xl border ${
-                              opt === q.correct_answer
-                                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-400 font-bold'
-                                : 'bg-slate-50 dark:bg-slate-950/60 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
-                            }`}
-                          >
-                            {opt}
-                          </span>
-                        ))}
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openEditQuestion(q)}
+                          className="p-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-rose-500/10 text-slate-700 dark:text-slate-300 hover:text-[#e14974] dark:hover:text-rose-400 rounded-xl cursor-pointer transition-colors"
+                          title="ویرایش"
+                        >
+                          <SolarIcon name="edit" className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteQuestion(q)}
+                          className="p-2.5 bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 rounded-xl cursor-pointer transition-colors"
+                          title="حذف"
+                        >
+                          <SolarIcon name="trash" className="w-4 h-4" />
+                        </button>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => openEditQuestion(q)}
-                        className="p-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-rose-500/10 text-slate-700 dark:text-slate-300 hover:text-[#e14974] dark:hover:text-rose-400 rounded-xl cursor-pointer transition-colors"
-                        title="ویرایش"
-                      >
-                        <SolarIcon name="edit" className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteQuestion(q.id)}
-                        className="p-2.5 bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 rounded-xl cursor-pointer transition-colors"
-                        title="حذف"
-                      >
-                        <SolarIcon name="trash" className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
               {showQuestionModal && createPortal(
@@ -855,16 +1857,59 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
           {/* Participants Page */}
           {activeTab === 'participants' && (
             <div className={cardClass}>
-              <div className="mb-6">
-                <h3 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
-                  نتایج و شرکت‌کنندگان مسابقه{' '}
-                  <span className="text-sm font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
-                    ({participants.length})
-                  </span>
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                  برای مشاهده جزئیات پاسخ‌ها روی نام هر شرکت‌کننده کلیک کنید.
-                </p>
+              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 mb-6">
+                <div>
+                  <h3 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
+                    نتایج و شرکت‌کنندگان مسابقه{' '}
+                    <span className="text-sm font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                      ({participants.length})
+                    </span>
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    برای مشاهده جزئیات پاسخ‌ها روی نام هر شرکت‌کننده کلیک کنید.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-2 bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 px-4 py-2.5 rounded-full text-xs sm:text-sm font-bold transition-all shadow-sm cursor-pointer whitespace-nowrap">
+                    <SolarIcon name="upload" className="w-4 h-4" />
+                    <span>{sectionImporting === 'participants' ? 'در حال ایمپورت...' : 'ایمپورت فایل'}</span>
+                    <input
+                      type="file"
+                      accept=".xlsx,.csv,.tsv"
+                      onChange={(e) => handleSectionImport('participants', e)}
+                      disabled={sectionImporting === 'participants'}
+                      className="hidden"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleExportParticipants}
+                    className="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2.5 rounded-full text-xs sm:text-sm font-bold transition-all shadow-sm cursor-pointer whitespace-nowrap"
+                  >
+                    <SolarIcon name="download" className="w-4 h-4" />
+                    <span>خروجی اکسل</span>
+                  </button>
+                  {selectedParticipants.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={requestDeleteSelectedParticipants}
+                      className="inline-flex items-center gap-1.5 bg-red-600 hover:bg-red-500 text-white px-4 py-2.5 rounded-full text-xs sm:text-sm font-bold transition-all shadow-sm cursor-pointer whitespace-nowrap tabular-nums"
+                    >
+                      <SolarIcon name="trash" className="w-4 h-4" />
+                      <span>حذف انتخاب‌شده ({selectedParticipants.length})</span>
+                    </button>
+                  )}
+                  {participants.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={requestDeleteAllParticipants}
+                      className="inline-flex items-center gap-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 px-4 py-2.5 rounded-full text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <SolarIcon name="trash" className="w-4 h-4" />
+                      <span>حذف همه</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               {participants.length === 0 ? (
@@ -876,39 +1921,81 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                   <table className="w-full text-start text-sm">
                     <thead className="bg-slate-50/90 dark:bg-slate-950/60 text-slate-600 dark:text-slate-400 border-b border-slate-200/80 dark:border-white/10">
                       <tr>
+                        <th className="p-3.5 w-10">
+                          <input
+                            type="checkbox"
+                            checked={participants.length > 0 && selectedParticipants.length === participants.length}
+                            onChange={() =>
+                              toggleAllIds(
+                                setSelectedParticipants,
+                                participants.map((p) => p.id),
+                                selectedParticipants
+                              )
+                            }
+                            aria-label="انتخاب همه شرکت‌کنندگان"
+                            className="w-4 h-4 accent-[#e14974] rounded cursor-pointer"
+                          />
+                        </th>
                         <th className="p-3.5 font-semibold whitespace-nowrap">نام و نام خانوادگی</th>
                         <th className="p-3.5 font-semibold whitespace-nowrap">شماره موبایل</th>
                         <th className="p-3.5 font-semibold whitespace-nowrap">امتیاز</th>
                         <th className="p-3.5 font-semibold whitespace-nowrap">پاسخ صحیح</th>
                         <th className="p-3.5 font-semibold whitespace-nowrap">وضعیت</th>
+                        <th className="p-3.5 font-semibold whitespace-nowrap">عملیات</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                      {participants.map((p) => (
-                        <tr
-                          key={p.id}
-                          onClick={() => viewParticipantDetails(p.id)}
-                          className="hover:bg-rose-50/40 dark:hover:bg-white/5 cursor-pointer transition-colors"
-                        >
-                          <td className="p-3.5 font-bold text-slate-900 dark:text-white whitespace-nowrap">{p.first_name} {p.last_name}</td>
-                          <td className="p-3.5 text-[#e14974] dark:text-rose-400 tabular-nums whitespace-nowrap">{p.mobile}</td>
-                          <td className="p-3.5 font-bold text-amber-600 dark:text-amber-400 tabular-nums">{p.score}</td>
-                          <td className="p-3.5 text-emerald-600 dark:text-emerald-400 tabular-nums">{p.correct_count}</td>
-                          <td className="p-3.5">
-                            <span
-                              className={`text-xs font-semibold ${
-                                p.status === 'finished'
-                                  ? 'text-emerald-600 dark:text-emerald-400'
-                                  : p.status === 'in_progress'
-                                    ? 'text-amber-600 dark:text-amber-400'
-                                    : 'text-slate-500 dark:text-slate-400'
-                              }`}
-                            >
-                              {p.status === 'finished' ? 'پایان‌یافته' : p.status === 'in_progress' ? 'در حال آزمون' : 'در انتظار'}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
+                      {participants.map((p) => {
+                        const checked = selectedParticipants.includes(p.id);
+                        return (
+                          <tr
+                            key={p.id}
+                            onClick={() => viewParticipantDetails(p.id)}
+                            className={`cursor-pointer transition-colors ${
+                              checked
+                                ? 'bg-rose-500/8 dark:bg-rose-500/12'
+                                : 'hover:bg-rose-50/40 dark:hover:bg-white/5'
+                            }`}
+                          >
+                            <td className="p-3.5" onClick={(e) => e.stopPropagation()}>
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleIdInList(setSelectedParticipants, p.id)}
+                                aria-label={`انتخاب ${p.first_name} ${p.last_name}`}
+                                className="w-4 h-4 accent-[#e14974] rounded cursor-pointer"
+                              />
+                            </td>
+                            <td className="p-3.5 font-bold text-slate-900 dark:text-white whitespace-nowrap">{p.first_name} {p.last_name}</td>
+                            <td className="p-3.5 text-[#e14974] dark:text-rose-400 tabular-nums whitespace-nowrap">{p.mobile}</td>
+                            <td className="p-3.5 font-bold text-amber-600 dark:text-amber-400 tabular-nums">{p.score}</td>
+                            <td className="p-3.5 text-emerald-600 dark:text-emerald-400 tabular-nums">{p.correct_count}</td>
+                            <td className="p-3.5">
+                              <span
+                                className={`text-xs font-semibold ${
+                                  p.status === 'finished'
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : p.status === 'in_progress'
+                                      ? 'text-amber-600 dark:text-amber-400'
+                                      : 'text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                {p.status === 'finished' ? 'پایان‌یافته' : p.status === 'in_progress' ? 'در حال آزمون' : 'در انتظار'}
+                              </span>
+                            </td>
+                            <td className="p-3.5" onClick={(e) => e.stopPropagation()}>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteParticipant(p)}
+                                className="p-2 bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 rounded-xl transition-colors cursor-pointer"
+                                title="حذف نتیجه"
+                              >
+                                <SolarIcon name="trash" className="w-4 h-4" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -996,21 +2083,92 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                     ({winners.length})
                   </span>
                 </h3>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await api.activateDraw(!settings?.draw_active);
-                    loadAdminData();
-                  }}
-                  className={`px-6 py-2.5 rounded-full text-sm font-bold transition-all cursor-pointer ${
-                    settings?.draw_active === 1
-                      ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
-                      : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700'
-                  }`}
-                >
-                  {settings?.draw_active === 1 ? 'قرعه‌کشی فعال است' : 'فعال‌سازی قرعه‌کشی'}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-2 bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 px-4 py-2.5 rounded-full text-xs sm:text-sm font-bold transition-all shadow-sm cursor-pointer whitespace-nowrap">
+                    <SolarIcon name="upload" className="w-4 h-4" />
+                    <span>{sectionImporting === 'winners' ? 'در حال ایمپورت...' : 'ایمپورت'}</span>
+                    <input
+                      type="file"
+                      accept=".xlsx,.csv,.tsv"
+                      onChange={(e) => handleSectionImport('winners', e)}
+                      disabled={sectionImporting === 'winners'}
+                      className="hidden"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleExportWinners}
+                    className="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2.5 rounded-full text-xs sm:text-sm font-bold transition-all shadow-sm cursor-pointer whitespace-nowrap"
+                  >
+                    <SolarIcon name="download" className="w-4 h-4" />
+                    <span>خروجی</span>
+                  </button>
+                  {selectedWinners.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={requestDeleteSelectedWinners}
+                      className="inline-flex items-center gap-1.5 bg-red-600 hover:bg-red-500 text-white px-4 py-2.5 rounded-full text-xs sm:text-sm font-bold transition-all shadow-sm cursor-pointer whitespace-nowrap tabular-nums"
+                    >
+                      <SolarIcon name="trash" className="w-4 h-4" />
+                      <span>حذف انتخاب‌شده ({selectedWinners.length})</span>
+                    </button>
+                  )}
+                  {winners.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={requestDeleteAllWinners}
+                      className="inline-flex items-center gap-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 px-4 py-2.5 rounded-full text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <SolarIcon name="trash" className="w-4 h-4" />
+                      <span>حذف همه</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextActive = settings?.draw_active !== 1;
+                      requestConfirm({
+                        title: nextActive ? 'فعال‌سازی صفحه قرعه‌کشی' : 'غیرفعال‌سازی قرعه‌کشی',
+                        description: nextActive
+                          ? 'پس از فعال‌سازی، شرکت‌کنندگان به صورت خودکار به صفحه قرعه‌کشی زنده هدایت می‌شوند.'
+                          : 'آیا می‌خواهید وضعیت فعال‌بودن قرعه‌کشی را خاموش کنید؟',
+                        confirmLabel: nextActive ? 'بله، فعال شود' : 'غیرفعال شود',
+                        tone: nextActive ? 'success' : 'warning',
+                        icon: 'gift',
+                        action: async () => {
+                          await api.activateDraw(nextActive);
+                          await loadAdminData();
+                        }
+                      });
+                    }}
+                    className={`px-5 py-2.5 rounded-full text-xs sm:text-sm font-bold transition-all cursor-pointer whitespace-nowrap ${
+                      settings?.draw_active === 1
+                        ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
+                        : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    {settings?.draw_active === 1 ? 'قرعه‌کشی فعال است' : 'فعال‌سازی قرعه‌کشی'}
+                  </button>
+                </div>
               </div>
+
+              {winners.length > 0 && (
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={winners.length > 0 && selectedWinners.length === winners.length}
+                    onChange={() =>
+                      toggleAllIds(
+                        setSelectedWinners,
+                        winners.map((w) => w.id),
+                        selectedWinners
+                      )
+                    }
+                    className="w-4 h-4 accent-[#e14974] rounded cursor-pointer"
+                  />
+                  <span>انتخاب همه برندگان</span>
+                </label>
+              )}
 
               <div className="divide-y divide-slate-100 dark:divide-white/5">
                 {winners.length === 0 ? (
@@ -1018,18 +2176,51 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                     هنوز برنده‌ای انتخاب نشده است.
                   </div>
                 ) : (
-                  winners.map((w) => (
-                    <div key={w.id} className="py-4 flex items-center justify-between gap-3">
-                      <div>
-                        <span className="text-xs text-[#e14974] dark:text-rose-400 font-bold tabular-nums">رتبه {w.rank}</span>
-                        <h4 className="text-slate-900 dark:text-white font-bold">{w.first_name} {w.last_name}</h4>
-                        <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">{w.mobile}</span>
+                  winners.map((w) => {
+                    const checked = selectedWinners.includes(w.id);
+                    return (
+                      <div
+                        key={w.id}
+                        className={`py-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl transition-colors ${
+                          checked ? 'bg-rose-500/8 dark:bg-rose-500/12 px-3 -mx-3' : ''
+                        }`}
+                      >
+                        <div className="flex items-start gap-3">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleIdInList(setSelectedWinners, w.id)}
+                            aria-label={`انتخاب ${w.first_name} ${w.last_name}`}
+                            className="w-4 h-4 accent-[#e14974] rounded mt-1 shrink-0 cursor-pointer"
+                          />
+                          <div className="space-y-0.5">
+                            <span className="text-xs text-[#e14974] dark:text-rose-400 font-bold tabular-nums">رتبه {w.rank}</span>
+                            <h4 className="text-slate-900 dark:text-white font-bold">{w.first_name} {w.last_name}</h4>
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
+                              <span className="tabular-nums" dir="ltr">{w.mobile}</span>
+                              {w.organization && <span>{w.organization}</span>}
+                              {w.selected_answer && (
+                                <span>پاسخ: <strong className="text-emerald-600 dark:text-emerald-400">{w.selected_answer}</strong></span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                            {w.prize_title}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteWinner(w)}
+                            className="p-2 bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 rounded-xl transition-colors cursor-pointer"
+                            title="حذف برنده"
+                          >
+                            <SolarIcon name="trash" className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
-                      <div className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                        {w.prize_title}
-                      </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>
@@ -1089,8 +2280,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                       {/* Live Header Preview */}
                       <div className="p-4 rounded-2xl bg-slate-50/90 dark:bg-slate-950/60 border border-slate-200/80 dark:border-white/10 flex items-center gap-3">
                         <div className="w-11 h-11 rounded-xl bg-rose-500/10 dark:bg-rose-500/15 text-[#e14974] dark:text-rose-400 flex items-center justify-center shrink-0 overflow-hidden">
-                          {settings.header_logo_url ? (
-                            <img src={settings.header_logo_url} alt="پیش‌نمایش لوگو" className="w-full h-full object-contain p-1 bg-white/95 dark:bg-slate-900/80" />
+                          {safeImageUrl(settings.header_logo_url) ? (
+                            <img src={safeImageUrl(settings.header_logo_url)} alt="پیش‌نمایش لوگو" className="w-full h-full object-contain p-1 bg-white/95 dark:bg-slate-900/80" />
                           ) : (
                             <SolarIcon name={settings.header_icon || 'shield'} className="w-5 h-5" />
                           )}
@@ -1171,7 +2362,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                             <span>انتخاب تصویر از دستگاه</span>
                             <input
                               type="file"
-                              accept="image/*"
+                              accept="image/png,image/jpeg,image/webp,image/gif"
                               onChange={handleLogoFileUpload}
                               className="hidden"
                             />
@@ -1187,7 +2378,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                             </button>
                           )}
                           <span className="text-xs text-slate-500 dark:text-slate-400">
-                            PNG، JPG، SVG، WebP (حداکثر ۲ مگابایت)
+                            PNG، JPG، WebP یا GIF (حداکثر ۲ مگابایت)
                           </span>
                         </div>
                         <div>
@@ -1215,8 +2406,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                   {settingsSubTab === 'navigation' && (
                     <div className="space-y-5">
                       <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                        نمایش یا مخفی‌کردن و متن هر لینک منوی بالا را تعیین کنید. اگر هیچ تیکی فعال نباشد، کل نوار بالا مخفی می‌شود. مسیر پنل مدیریت:{' '}
-                        <span className="text-[#e14974] dark:text-rose-400 font-semibold" dir="ltr">/admin</span>
+                        نمایش یا مخفی‌کردن و متن هر لینک منوی بالا را تعیین کنید. اگر هیچ تیکی فعال نباشد، کل نوار بالا مخفی می‌شود. مسیر فعلی پنل مدیریت:{' '}
+                        <span className="text-[#e14974] dark:text-rose-400 font-semibold" dir="ltr">{window.location.pathname}</span>
                       </p>
 
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1366,7 +2557,210 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                     </div>
                   )}
 
-                  {/* Sub-tab 4: Ticket, Competition & Draw Pages + Rules */}
+                  {/* Sub-tab 4: Competition Modes & Rules */}
+                  {settingsSubTab === 'competition' && (
+                    <div className="space-y-6">
+                      <div>
+                        <label className={labelClass}>نوع برگزاری مسابقه</label>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 mt-2">
+                          <button
+                            type="button"
+                            onClick={() => setSettings({ ...settings, competition_mode: 'timed_quiz' })}
+                            className={`text-start p-5 rounded-2xl border transition-all cursor-pointer space-y-1.5 ${
+                              (settings.competition_mode || 'timed_quiz') === 'timed_quiz'
+                                ? 'bg-rose-500/8 border-[#e14974] dark:border-rose-400 shadow-sm'
+                                : 'bg-slate-50/80 dark:bg-slate-950/60 border-slate-200/80 dark:border-white/10 hover:border-rose-300'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-black text-sm text-slate-900 dark:text-white">
+                                ۱. آزمون زمان‌دار کامل
+                              </span>
+                              {(settings.competition_mode || 'timed_quiz') === 'timed_quiz' && (
+                                <SolarIcon name="check-circle" className="w-5 h-5 text-[#e14974] dark:text-rose-400 shrink-0" />
+                              )}
+                            </div>
+                            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                              تایمر کلی همگام برای کل آزمون (مثلاً ۵ دقیقه)؛ کاربر آزادانه بین سوالات قبلی/بعدی جابه‌جا می‌شود و پس از پایان، قرعه‌کشی از بین واجدین شرایط انجام می‌گیرد.
+                            </p>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setSettings({ ...settings, competition_mode: 'live_question_draw' })}
+                            className={`text-start p-5 rounded-2xl border transition-all cursor-pointer space-y-1.5 ${
+                              settings.competition_mode === 'live_question_draw'
+                                ? 'bg-rose-500/8 border-[#e14974] dark:border-rose-400 shadow-sm'
+                                : 'bg-slate-50/80 dark:bg-slate-950/60 border-slate-200/80 dark:border-white/10 hover:border-rose-300'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-black text-sm text-slate-900 dark:text-white">
+                                ۲. سوال‌به‌سوال با قرعه‌کشی فوری
+                              </span>
+                              {settings.competition_mode === 'live_question_draw' && (
+                                <SolarIcon name="check-circle" className="w-5 h-5 text-[#e14974] dark:text-rose-400 shrink-0" />
+                              )}
+                            </div>
+                            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                              هر سوال زمان مشخص دارد؛ با پایان زمان یا پاسخ همه افراد، همان لحظه از بین پاسخ‌دهندگان صحیح قرعه‌کشی می‌شود و مدیر سوال بعدی را نمایش می‌دهد.
+                            </p>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Timing settings */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-5 border-t border-slate-100 dark:border-white/5">
+                        <div>
+                          <label className={labelClass}>مدت کل آزمون زمان‌دار (دقیقه)</label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={180}
+                            value={Math.max(1, Math.round(Number(settings.quiz_duration_seconds || 300) / 60))}
+                            onChange={(e) => {
+                              const mins = Math.max(1, Math.min(180, Number(e.target.value) || 1));
+                              setSettings({ ...settings, quiz_duration_seconds: mins * 60 });
+                            }}
+                            className={`${inputClass} tabular-nums`}
+                          />
+                        </div>
+                        <div>
+                          <label className={labelClass}>زمان پیش‌فرض هر سوال در حالت زنده (ثانیه)</label>
+                          <input
+                            type="number"
+                            min={5}
+                            max={300}
+                            value={Number(settings.question_time_limit || 30)}
+                            onChange={(e) =>
+                              setSettings({
+                                ...settings,
+                                question_time_limit: Math.max(5, Math.min(300, Number(e.target.value) || 30))
+                              })
+                            }
+                            className={`${inputClass} tabular-nums`}
+                          />
+                        </div>
+                      </div>
+
+                      {/* Eligibility & Prize rules */}
+                      <div className="space-y-4 pt-5 border-t border-slate-100 dark:border-white/5">
+                        <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                          شرایط قبولی و قرعه‌کشی
+                        </h4>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                          <div>
+                            <label className={labelClass}>واحد حد نصاب قبولی</label>
+                            <select
+                              value={settings.passing_score_mode || 'percent'}
+                              onChange={(e) =>
+                                setSettings({
+                                  ...settings,
+                                  passing_score_mode: e.target.value === 'points' ? 'points' : 'percent'
+                                })
+                              }
+                              className={inputClass}
+                            >
+                              <option value="percent">درصد از کل امتیاز</option>
+                              <option value="points">امتیاز خام</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className={labelClass}>
+                              حداقل نصاب ({settings.passing_score_mode === 'points' ? 'امتیاز' : 'درصد'})
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              max={settings.passing_score_mode === 'points' ? 10000 : 100}
+                              value={Number(settings.min_passing_score ?? 0)}
+                              onChange={(e) => {
+                                const raw = e.target.value === '' ? 0 : Math.max(0, Number(e.target.value));
+                                setSettings({ ...settings, min_passing_score: Number.isFinite(raw) ? raw : 0 });
+                              }}
+                              className={`${inputClass} tabular-nums`}
+                            />
+                          </div>
+                          <div>
+                            <label className={labelClass}>حداقل تعداد پاسخ صحیح</label>
+                            <input
+                              type="number"
+                              min={0}
+                              max={500}
+                              value={Number(settings.min_correct_count ?? 0)}
+                              onChange={(e) => {
+                                const raw = e.target.value === '' ? 0 : Math.max(0, Number(e.target.value));
+                                setSettings({ ...settings, min_correct_count: Number.isFinite(raw) ? raw : 0 });
+                              }}
+                              className={`${inputClass} tabular-nums`}
+                            />
+                          </div>
+                          <div>
+                            <label className={labelClass}>تعداد کل برندگان</label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={500}
+                              value={Number(settings.prize_count || 5)}
+                              onChange={(e) =>
+                                setSettings({
+                                  ...settings,
+                                  prize_count: Math.max(1, Number(e.target.value) || 1)
+                                })
+                              }
+                              className={`${inputClass} tabular-nums`}
+                            />
+                          </div>
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          اگر حداقل نصاب و حداقل پاسخ صحیح را روی <strong className="tabular-nums">۰</strong> بگذارید، تمام شرکت‌کنندگان واجد شرایط قرعه‌کشی خواهند بود.
+                        </p>
+                      </div>
+
+                      {/* Repeat winner & answering rules */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-5 border-t border-slate-100 dark:border-white/5">
+                        <label className="flex items-start gap-3 p-4 rounded-2xl bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-white/10 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={settings.allow_repeat_winners === 1}
+                            onChange={(e) =>
+                              setSettings({ ...settings, allow_repeat_winners: e.target.checked ? 1 : 0 })
+                            }
+                            className="w-4 h-4 accent-[#e14974] rounded mt-0.5 shrink-0"
+                          />
+                          <div>
+                            <span className="text-sm font-bold text-slate-900 dark:text-white block">
+                              مجاز بودن برنده تکراری
+                            </span>
+                            <span className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                              در صورت غیرفعال بودن، فردی که یک‌بار برنده شده در قرعه‌کشی‌های بعدی دوباره انتخاب نمی‌شود.
+                            </span>
+                          </div>
+                        </label>
+
+                        <label className="flex items-start gap-3 p-4 rounded-2xl bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-white/10 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={settings.allow_winners_to_answer === 1}
+                            onChange={(e) =>
+                              setSettings({ ...settings, allow_winners_to_answer: e.target.checked ? 1 : 0 })
+                            }
+                            className="w-4 h-4 accent-[#e14974] rounded mt-0.5 shrink-0"
+                          />
+                          <div>
+                            <span className="text-sm font-bold text-slate-900 dark:text-white block">
+                              امکان پاسخ‌دهی برندگان قبلی
+                            </span>
+                            <span className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                              در حالت سوال‌به‌سوال، مشخص می‌کند افرادی که برنده شده‌اند باز هم بتوانند به سوالات بعدی پاسخ دهند یا خیر.
+                            </span>
+                          </div>
+                        </label>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Sub-tab 5: Ticket, Competition & Draw Page Texts */}
                   {settingsSubTab === 'pages' && (
                     <div className="space-y-6">
                       {/* Ticket search */}
@@ -1400,6 +2794,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                             onChange={(e) => setSettings({ ...settings, ticket_search_description: e.target.value })}
                             className={inputClass}
                           />
+                        </div>
+                        <div>
+                          <label className={labelClass}>متن راهنمای داخل کادر جستجو (Placeholder - اختیاری)</label>
+                          <input
+                            type="text"
+                            value={settings.ticket_search_placeholder || ''}
+                            onChange={(e) => setSettings({ ...settings, ticket_search_placeholder: e.target.value })}
+                            className={inputClass}
+                          />
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                            اگر خالی باشد، داخل کادر جستجو هیچ متنی نمایش داده نمی‌شود.
+                          </p>
                         </div>
                       </div>
 
@@ -1460,26 +2866,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                             className={inputClass}
                           />
                         </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                          <div>
-                            <label className={labelClass}>حداقل امتیاز قبولی قرعه‌کشی</label>
-                            <input
-                              type="number"
-                              value={settings.min_passing_score}
-                              onChange={(e) => setSettings({ ...settings, min_passing_score: Number(e.target.value) })}
-                              className={`${inputClass} tabular-nums`}
-                            />
-                          </div>
-                          <div>
-                            <label className={labelClass}>تعداد برندگان قرعه‌کشی</label>
-                            <input
-                              type="number"
-                              value={settings.prize_count}
-                              onChange={(e) => setSettings({ ...settings, prize_count: Number(e.target.value) })}
-                              className={`${inputClass} tabular-nums`}
-                            />
-                          </div>
-                        </div>
                       </div>
                     </div>
                   )}
@@ -1521,9 +2907,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                       />
                     </div>
                     <div>
-                      <label className={labelClass}>رمز عبور جدید</label>
+                      <label className={labelClass}>رمز عبور جدید (حداقل ۸ کاراکتر)</label>
                       <input
                         type="password"
+                        autoComplete="new-password"
+                        minLength={8}
                         value={newPass}
                         onChange={(e) => setNewPass(e.target.value)}
                         className={inputClass}
@@ -1534,6 +2922,185 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                       تغییر رمز عبور
                     </button>
                   </form>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Event Logs Page */}
+          {activeTab === 'logs' && (
+            <div className={`${cardClass} space-y-5`}>
+              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                <div>
+                  <h3 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
+                    لاگ رویدادهای سامانه{' '}
+                    <span className="text-sm font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                      ({auditLogs.length}{auditLogTotal > auditLogs.length ? ` از ${auditLogTotal}` : ''})
+                    </span>
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    تمام فعالیت‌های مهم شامل ثبت‌نام، ورود مدیر، مسابقه، قرعه‌کشی، ایمپورت و بکاپ در اینجا ثبت می‌شوند.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => fetchAuditLogs()}
+                    disabled={auditLogsLoading}
+                    className="inline-flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 px-4 py-2.5 rounded-full text-xs sm:text-sm font-semibold cursor-pointer transition-colors disabled:opacity-50"
+                  >
+                    <SolarIcon name="clock" className="w-4 h-4" />
+                    <span>{auditLogsLoading ? 'در حال دریافت...' : 'بروزرسانی'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportLogs}
+                    disabled={auditLogs.length === 0}
+                    className="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2.5 rounded-full text-xs sm:text-sm font-bold cursor-pointer transition-all disabled:opacity-40"
+                  >
+                    <SolarIcon name="download" className="w-4 h-4" />
+                    <span>خروجی اکسل</span>
+                  </button>
+                  {selectedLogs.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={requestDeleteSelectedLogs}
+                      className="inline-flex items-center gap-1.5 bg-red-600 hover:bg-red-500 text-white px-4 py-2.5 rounded-full text-xs sm:text-sm font-bold transition-all shadow-sm cursor-pointer whitespace-nowrap tabular-nums"
+                    >
+                      <SolarIcon name="trash" className="w-4 h-4" />
+                      <span>حذف انتخاب‌شده ({selectedLogs.length})</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={requestClearAllLogs}
+                    disabled={auditLogTotal === 0}
+                    className="inline-flex items-center gap-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 px-4 py-2.5 rounded-full text-xs sm:text-sm font-semibold cursor-pointer transition-colors disabled:opacity-40"
+                  >
+                    <SolarIcon name="trash" className="w-4 h-4" />
+                    <span>حذف همه</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Search & Action Filter */}
+              <div className="flex flex-col sm:flex-row gap-3">
+                <input
+                  type="text"
+                  value={auditLogQuery}
+                  onChange={(e) => {
+                    const nextQ = e.target.value;
+                    setAuditLogQuery(nextQ);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      fetchAuditLogs(auditLogQuery, auditLogActionFilter);
+                    }
+                  }}
+                  placeholder="جستجو در جزئیات یا نام رویداد..."
+                  className={`${inputClass} flex-1`}
+                />
+                <select
+                  value={auditLogActionFilter}
+                  onChange={(e) => {
+                    const nextAction = e.target.value;
+                    setAuditLogActionFilter(nextAction);
+                    fetchAuditLogs(auditLogQuery, nextAction);
+                  }}
+                  className={`${inputClass} sm:w-56`}
+                >
+                  <option value="ALL">همه رویدادها</option>
+                  {auditLogActions.map((act) => (
+                    <option key={act} value={act}>
+                      {LOG_ACTION_LABELS[act] || act}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => fetchAuditLogs(auditLogQuery, auditLogActionFilter)}
+                  className="px-6 py-3 rounded-2xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-bold text-sm cursor-pointer hover:opacity-90 transition-opacity whitespace-nowrap"
+                >
+                  جستجو
+                </button>
+              </div>
+
+              {auditLogs.length === 0 ? (
+                <div className="py-12 text-center text-sm text-slate-500 dark:text-slate-400">
+                  {auditLogsLoading ? 'در حال بارگذاری لاگ‌ها...' : 'هیچ لاگی مطابق فیلتر انتخاب‌شده یافت نشد.'}
+                </div>
+              ) : (
+                <div className="overflow-x-auto rounded-2xl border border-slate-200/80 dark:border-white/10">
+                  <table className="w-full text-start text-sm">
+                    <thead className="bg-slate-50/90 dark:bg-slate-950/60 text-slate-600 dark:text-slate-400 border-b border-slate-200/80 dark:border-white/10">
+                      <tr>
+                        <th className="p-3.5 w-10">
+                          <input
+                            type="checkbox"
+                            checked={auditLogs.length > 0 && selectedLogs.length === auditLogs.length}
+                            onChange={() =>
+                              toggleAllIds(
+                                setSelectedLogs,
+                                auditLogs.map((l) => l.id),
+                                selectedLogs
+                              )
+                            }
+                            aria-label="انتخاب همه لاگ‌ها"
+                            className="w-4 h-4 accent-[#e14974] rounded cursor-pointer"
+                          />
+                        </th>
+                        <th className="p-3.5 font-semibold whitespace-nowrap">زمان</th>
+                        <th className="p-3.5 font-semibold whitespace-nowrap">نوع رویداد</th>
+                        <th className="p-3.5 font-semibold">جزئیات</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                      {auditLogs.map((entry) => {
+                        const checked = selectedLogs.includes(entry.id);
+                        const isError = entry.action.includes('FAIL') || entry.action.includes('DELETE') || entry.action.includes('CLEAR');
+                        const isSuccess = entry.action.includes('SUCCESS') || entry.action.includes('WINNER') || entry.action.includes('REGISTER');
+                        const toneClass = isError
+                          ? 'bg-red-500/10 text-red-600 dark:text-red-400'
+                          : isSuccess
+                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                            : 'bg-rose-500/10 text-[#e14974] dark:text-rose-400';
+
+                        return (
+                          <tr
+                            key={entry.id}
+                            className={`transition-colors ${
+                              checked
+                                ? 'bg-rose-500/8 dark:bg-rose-500/12'
+                                : 'hover:bg-rose-50/30 dark:hover:bg-white/5'
+                            }`}
+                          >
+                            <td className="p-3.5">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleIdInList(setSelectedLogs, entry.id)}
+                                aria-label={`انتخاب لاگ ${entry.id}`}
+                                className="w-4 h-4 accent-[#e14974] rounded cursor-pointer"
+                              />
+                            </td>
+                            <td className="p-3.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                              {entry.timestamp ? new Date(entry.timestamp).toLocaleString('fa-IR') : '—'}
+                            </td>
+                            <td className="p-3.5 whitespace-nowrap">
+                              <span className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-bold ${toneClass}`}>
+                                {LOG_ACTION_LABELS[entry.action] || entry.action}
+                              </span>
+                            </td>
+                            <td className="p-3.5 text-slate-700 dark:text-slate-300 text-xs sm:text-sm leading-relaxed">
+                              {entry.details || '—'}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
               )}
             </div>
@@ -1570,10 +3137,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                     </p>
                   </div>
                   <div>
-                    <a href="/api/admin/backup" download className={`${primaryBtnClass} w-full sm:w-auto px-8`}>
+                    <button
+                      type="button"
+                      onClick={handleDownloadBackup}
+                      disabled={backupDownloading}
+                      className={`${primaryBtnClass} w-full sm:w-auto px-8 disabled:opacity-50`}
+                    >
                       <SolarIcon name="download" className="w-4 h-4" />
-                      <span>دانلود فایل پشتیبان</span>
-                    </a>
+                      <span>{backupDownloading ? 'در حال آماده‌سازی...' : 'دانلود فایل پشتیبان'}</span>
+                    </button>
                   </div>
                 </div>
 
@@ -1602,12 +3174,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                           <span>سوالات: <strong className="text-slate-900 dark:text-white">{backupPreviewCounts.questions}</strong></span>
                           <span>شرکت‌کنندگان: <strong className="text-slate-900 dark:text-white">{backupPreviewCounts.sessions}</strong></span>
                           <span>برندگان: <strong className="text-slate-900 dark:text-white">{backupPreviewCounts.winners}</strong></span>
+                          <span>لاگ‌ها: <strong className="text-slate-900 dark:text-white">{backupPreviewCounts.logs}</strong></span>
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-2.5">
                         <button
                           type="button"
-                          onClick={handleConfirmImportBackup}
+                          onClick={() =>
+                            requestConfirm({
+                              title: 'بازیابی نسخه پشتیبان دیتابیس',
+                              description: `فایل «${backupFileName}» جایگزین داده‌های فعلی می‌شود (${backupPreviewCounts.registrants} ثبت‌نام، ${backupPreviewCounts.questions} سوال، ${backupPreviewCounts.sessions} شرکت‌کننده، ${backupPreviewCounts.winners} برنده، ${backupPreviewCounts.logs} لاگ). ادامه می‌دهید؟`,
+                              confirmLabel: 'تایید و بازیابی',
+                              tone: 'warning',
+                              icon: 'database',
+                              action: handleConfirmImportBackup,
+                            })
+                          }
                           disabled={backupImporting}
                           className={`${primaryBtnClass} px-7 disabled:opacity-50`}
                         >
@@ -1647,6 +3229,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
           )}
         </div>
       </div>
+
+      <ConfirmBottomSheet
+        open={Boolean(confirmSheet?.open)}
+        title={confirmSheet?.title || ''}
+        description={confirmSheet?.description || ''}
+        confirmLabel={confirmSheet?.confirmLabel}
+        cancelLabel={confirmSheet?.cancelLabel}
+        tone={confirmSheet?.tone}
+        icon={confirmSheet?.icon}
+        loading={confirmBusy}
+        onConfirm={executeConfirmSheet}
+        onCancel={closeConfirmSheet}
+      />
     </div>
   );
 };

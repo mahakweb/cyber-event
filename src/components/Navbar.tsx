@@ -1,6 +1,7 @@
 import React from 'react';
 import { EventSettings } from '../types';
 import { SolarIcon } from './SolarIcon';
+import { safeImageUrl } from '../utils/safeUrl';
 
 interface NavbarProps {
   currentRoute: string;
@@ -96,9 +97,9 @@ export const Navbar: React.FC<NavbarProps> = ({ currentRoute, navigate, settings
             className="flex items-center gap-2.5 sm:gap-3 cursor-pointer min-w-0 text-start focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/40 rounded-xl"
           >
             <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center text-rose-500 dark:text-rose-400 shrink-0 overflow-hidden bg-rose-500/10 dark:bg-rose-500/15">
-              {settings.header_logo_url ? (
+              {safeImageUrl(settings.header_logo_url) ? (
                 <img
-                  src={settings.header_logo_url}
+                  src={safeImageUrl(settings.header_logo_url)}
                   alt={headerTitle || 'لوگو'}
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-contain p-1 bg-white/95 dark:bg-slate-900/80"

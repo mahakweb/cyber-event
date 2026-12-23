@@ -89,3 +89,130 @@
     animation: none !important;
   }
 }
+
+/* Isolated Single-Page Ticket Print Styling */
+#ticket-print-portal {
+  display: none;
+}
+
+@page {
+  size: auto;
+  margin: 12mm;
+}
+
+@media print {
+  html,
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body.ticket-print-active > *:not(#ticket-print-portal) {
+    display: none !important;
+  }
+
+  body.ticket-print-active #ticket-print-portal {
+    display: flex !important;
+    align-items: flex-start !important;
+    justify-content: center !important;
+    width: 100% !important;
+    padding: 6mm 0 0 !important;
+    margin: 0 auto !important;
+    background: #ffffff !important;
+    font-family: 'Vazirmatn', system-ui, sans-serif !important;
+  }
+
+  #ticket-print-portal .ticket-print-clone {
+    width: 100% !important;
+    max-width: 165mm !important;
+    margin: 0 auto !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    border: 1.5px solid #cbd5e1 !important;
+    border-radius: 18px !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+    overflow: hidden !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  /* Force crisp light-mode readability even when printing from Dark Mode */
+  #ticket-print-portal .ticket-print-clone * {
+    backdrop-filter: none !important;
+    box-shadow: none !important;
+  }
+
+  #ticket-print-portal .ticket-print-clone .print\:hidden {
+    display: none !important;
+  }
+
+  #ticket-print-portal .ticket-print-clone .dark\:text-white,
+  #ticket-print-portal .ticket-print-clone .dark\:text-slate-100,
+  #ticket-print-portal .ticket-print-clone .dark\:text-slate-200 {
+    color: #0f172a !important;
+  }
+
+  #ticket-print-portal .ticket-print-clone .dark\:text-slate-300,
+  #ticket-print-portal .ticket-print-clone .dark\:text-slate-400 {
+    color: #475569 !important;
+  }
+
+  #ticket-print-portal .ticket-print-clone .dark\:text-rose-400 {
+    color: #be123c !important;
+  }
+
+  #ticket-print-portal .ticket-print-clone .dark\:text-emerald-400 {
+    color: #047857 !important;
+  }
+
+  #ticket-print-portal .ticket-print-clone .dark\:bg-slate-950,
+  #ticket-print-portal .ticket-print-clone .dark\:bg-slate-900\/70,
+  #ticket-print-portal .ticket-print-clone .dark\:bg-\[\#111629\]\/92 {
+    background-color: #f8fafc !important;
+  }
+
+  #ticket-print-portal .ticket-print-clone .dark\:border-white\/5,
+  #ticket-print-portal .ticket-print-clone .dark\:border-white\/10,
+  #ticket-print-portal .ticket-print-clone .dark\:border-slate-700\/80,
+  #ticket-print-portal .ticket-print-clone .dark\:border-slate-800 {
+    border-color: #e2e8f0 !important;
+  }
+
+  #ticket-print-portal .ticket-print-clone img {
+    max-width: 190px !important;
+    max-height: 190px !important;
+    height: auto !important;
+  }
+
+  #ticket-print-portal .ticket-print-clone img.ticket-logo-img {
+    max-width: 100% !important;
+    max-height: 100% !important;
+  }
+
+  /* Keep two-column layout tidy on paper inside TicketView */
+  #ticket-print-portal .ticket-print-body-grid {
+    display: grid !important;
+    grid-template-columns: 1.35fr 0.85fr !important;
+    gap: 18px !important;
+    align-items: center !important;
+  }
+
+  #ticket-print-portal .ticket-print-body-grid > :first-child {
+    text-align: start !important;
+  }
+
+  #ticket-print-portal .ticket-print-meta-grid {
+    display: grid !important;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    gap: 12px !important;
+  }
+}
+

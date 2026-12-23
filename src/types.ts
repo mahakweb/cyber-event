@@ -18,6 +18,7 @@ export interface EventSettings {
   register_button_text: string;
   ticket_search_title: string;
   ticket_search_description: string;
+  ticket_search_placeholder: string;
   ticket_search_button_text: string;
   competition_title: string;
   competition_description: string;
@@ -28,9 +29,22 @@ export interface EventSettings {
   draw_active: number;
   competition_status: 'waiting' | 'running' | 'finished';
   draw_status: 'waiting' | 'running' | 'finished';
+  competition_mode: 'timed_quiz' | 'live_question_draw';
+  quiz_duration_seconds: number;
+  competition_started_at: string | null;
+  competition_ends_at: string | null;
+  passing_score_mode: 'percent' | 'points';
   min_passing_score: number;
   min_correct_count: number;
   prize_count: number;
+  question_time_limit: number;
+  allow_repeat_winners: number;
+  allow_winners_to_answer: number;
+  current_question_index: number;
+  current_question_phase: 'waiting' | 'answering' | 'review' | 'drawn' | 'finished';
+  current_question_started_at: string | null;
+  current_question_ends_at: string | null;
+  current_question_winner: LiveWinnerCard | null;
   digit_animation_speed: number;
   show_nav_home: number;
   show_nav_competition: number;
@@ -40,6 +54,20 @@ export interface EventSettings {
   nav_competition_label: string;
   nav_draw_label: string;
   nav_ticket_label: string;
+}
+
+export interface LiveWinnerCard {
+  registrant_id: number;
+  first_name: string;
+  last_name: string;
+  organization: string;
+  mobile: string;
+  selected_answer?: string;
+  question_id?: number;
+  question_text?: string;
+  rank: number;
+  prize_title: string;
+  drawn_at?: string;
 }
 
 export interface Registrant {
@@ -74,7 +102,7 @@ export interface CompetitionSession {
   score: number;
   correct_count: number;
   incorrect_count: number;
-  status: 'in_progress' | 'finished';
+  status: 'waiting' | 'in_progress' | 'finished';
   first_name?: string;
   last_name?: string;
   mobile?: string;
@@ -90,4 +118,17 @@ export interface Winner {
   first_name: string;
   last_name: string;
   mobile: string;
+  national_id?: string;
+  organization?: string;
+  question_id?: number | null;
+  question_text?: string | null;
+  selected_answer?: string | null;
 }
+
+export interface AuditLog {
+  id: number;
+  action: string;
+  details: string | null;
+  timestamp: string;
+}
+

@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import { SolarIcon } from '../components/SolarIcon';
 import { api } from '../services/api';
 import { EventSettings, Registrant } from '../types';
+import { safeImageUrl } from '../utils/safeUrl';
+import { printTicketElement, usePrintableTicket } from '../utils/printTicket';
 import heroLightImg from '../assets/images/hero_cyber_boy_light_1797800058561.jpg';
 import heroDarkImg from '../assets/images/hero_cyber_boy_dark_1797800058924.jpg';
 
@@ -29,6 +31,10 @@ export const HomeRegister: React.FC<HomeRegisterProps> = ({ settings, onRegister
   // Subtle mobile drag-to-close gesture state
   const touchStartYRef = useRef<number | null>(null);
   const [dragOffsetY, setDragOffsetY] = useState(0);
+
+  // Isolated print target for issued ticket QR card
+  const ticketPrintRef = useRef<HTMLDivElement | null>(null);
+  usePrintableTicket(ticketPrintRef, Boolean(successData && isSheetMounted));
 
   const openSheet = () => {
     if (closeTimerRef.current) {
@@ -125,7 +131,7 @@ export const HomeRegister: React.FC<HomeRegisterProps> = ({ settings, onRegister
   };
 
   const handlePrint = () => {
-    window.print();
+    printTicketElement(ticketPrintRef.current);
   };
 
   const handleResetAndClose = () => {
@@ -169,9 +175,9 @@ export const HomeRegister: React.FC<HomeRegisterProps> = ({ settings, onRegister
           <div className="lg:col-span-5 flex flex-col items-center lg:items-start text-center lg:text-start order-1">
             {heroBadge && (
               <div className="inline-flex items-center gap-2 text-xs sm:text-sm font-semibold text-[#e14974] dark:text-rose-400 mb-4 sm:mb-5">
-                {settings?.header_logo_url ? (
+                {safeImageUrl(settings?.header_logo_url) ? (
                   <img
-                    src={settings.header_logo_url}
+                    src={safeImageUrl(settings?.header_logo_url)}
                     alt=""
                     referrerPolicy="no-referrer"
                     className="w-4 h-4 object-contain"
@@ -323,41 +329,86 @@ export const HomeRegister: React.FC<HomeRegisterProps> = ({ settings, onRegister
                     کارت ورود و بلیت دیجیتال شما صادر شد. لطفاً کد QR زیر را ذخیره یا چاپ کنید.
                   </p>
 
-                  <div className="bg-slate-50 dark:bg-slate-950 p-4 rounded-3xl border border-slate-200/80 dark:border-slate-800 mb-5 inline-block">
-                    <img
-                      src={successData.qrCode}
-                      alt="QR بلیت دیجیتال"
-                      className="w-44 h-44 sm:w-48 sm:h-48 mx-auto rounded-2xl"
-                    />
-                    <div className="mt-3 text-xs text-[#e14974] dark:text-rose-400 font-semibold tabular-nums tracking-wider">
-                      کد پیگیری: {successData.registrant.token}
-                    </div>
-                  </div>
+                  <div
+                    ref={ticketPrintRef}
+                    className="printable-ticket bg-white dark:bg-slate-950 rounded-3xl border border-slate-200/90 dark:border-slate-800 overflow-hidden mb-6 text-center"
+                  >
+                    <div className="h-1.5 w-full bg-gradient-to-l from-[#e14974] via-[#f0606b] to-[#f4824f]" />
+                    <div className="p-5 sm:p-6">
+                      {/* Header shown on ticket card & print */}
+                      <div className="flex items-center justify-center gap-2.5 pb-4 mb-4 border-b border-dashed border-slate-200 dark:border-slate-700/80">
+                        <div className="w-10 h-10 rounded-xl bg-rose-500/10 text-[#e14974] dark:text-rose-400 flex items-center justify-center shrink-0 overflow-hidden">
+                          {safeImageUrl(settings?.header_logo_url) ? (
+                            <img
+                              src={safeImageUrl(settings?.header_logo_url)}
+                              alt={settings?.event_title?.trim() || 'لوگو'}
+                              referrerPolicy="no-referrer"
+                              className="ticket-logo-img w-full h-full object-contain p-1 bg-white"
+                            />
+                          ) : (
+                            <SolarIcon name={settings?.header_icon || 'shield'} className="w-5 h-5" />
+                          )}
+                        </div>
+                        <div className="text-start min-w-0">
+                          {settings?.event_title?.trim() && (
+                            <div className="text-sm sm:text-base font-black text-slate-900 dark:text-white truncate">
+                              {settings.event_title.trim()}
+                            </div>
+                          )}
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            بلیت دیجیتال رسمی ورود به رویداد
+                          </div>
+                        </div>
+                      </div>
 
-                  <div className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200/70 dark:border-white/5 rounded-2xl p-4 text-start mb-6 space-y-2.5 text-xs sm:text-sm">
-                    <div className="flex justify-between gap-3">
-                      <span className="text-slate-500 dark:text-slate-400">نام و نام خانوادگی:</span>
-                      <span className="font-bold text-slate-900 dark:text-white truncate">
-                        {successData.registrant.first_name} {successData.registrant.last_name}
-                      </span>
-                    </div>
-                    <div className="flex justify-between gap-3">
-                      <span className="text-slate-500 dark:text-slate-400">شماره موبایل:</span>
-                      <span className="text-[#e14974] dark:text-rose-400 font-medium tabular-nums">
-                        {successData.registrant.mobile}
-                      </span>
-                    </div>
-                    <div className="flex justify-between gap-3">
-                      <span className="text-slate-500 dark:text-slate-400">کد ملی:</span>
-                      <span className="text-slate-800 dark:text-slate-200 font-medium tabular-nums">
-                        {successData.registrant.national_id}
-                      </span>
-                    </div>
-                    <div className="flex justify-between gap-3">
-                      <span className="text-slate-500 dark:text-slate-400">سازمان / دستگاه:</span>
-                      <span className="font-medium text-slate-900 dark:text-white truncate">
-                        {successData.registrant.organization}
-                      </span>
+                      <div className="bg-slate-50 dark:bg-slate-900/70 p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-800 mb-4 inline-block">
+                        <img
+                          src={successData.qrCode}
+                          alt="QR بلیت دیجیتال"
+                          className="w-40 h-40 sm:w-44 sm:h-44 mx-auto rounded-xl"
+                        />
+                        <div className="mt-2.5 text-[11px] sm:text-xs text-[#e14974] dark:text-rose-400 font-bold tabular-nums tracking-wider select-all">
+                          کد پیگیری: {successData.registrant.token}
+                        </div>
+                      </div>
+
+                      <div className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200/70 dark:border-white/5 rounded-2xl p-4 text-start space-y-2 text-xs sm:text-sm">
+                        <div className="flex justify-between gap-3">
+                          <span className="text-slate-500 dark:text-slate-400">نام و نام خانوادگی:</span>
+                          <span className="font-bold text-slate-900 dark:text-white">
+                            {successData.registrant.first_name} {successData.registrant.last_name}
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-3">
+                          <span className="text-slate-500 dark:text-slate-400">شماره موبایل:</span>
+                          <span className="text-[#e14974] dark:text-rose-400 font-semibold tabular-nums" dir="ltr">
+                            {successData.registrant.mobile}
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-3">
+                          <span className="text-slate-500 dark:text-slate-400">کد ملی:</span>
+                          <span className="text-slate-800 dark:text-slate-200 font-medium tabular-nums" dir="ltr">
+                            {successData.registrant.national_id}
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-3">
+                          <span className="text-slate-500 dark:text-slate-400">سازمان / دستگاه:</span>
+                          <span className="font-medium text-slate-900 dark:text-white">
+                            {successData.registrant.organization}
+                          </span>
+                        </div>
+                      </div>
+
+                      {metaParts.length > 0 && (
+                        <div className="mt-4 pt-3.5 border-t border-dashed border-slate-200 dark:border-slate-700/80 flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-[11px] text-slate-600 dark:text-slate-400">
+                          {metaParts.map((part) => (
+                            <span key={part.icon} className="inline-flex items-center gap-1 tabular-nums">
+                              <SolarIcon name={part.icon} className="w-3.5 h-3.5 text-[#e14974] dark:text-rose-400" />
+                              <span>{part.text}</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
 

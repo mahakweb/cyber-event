@@ -1,11 +1,17 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { SolarIcon } from '../components/SolarIcon';
+import { ConfirmBottomSheet } from '../components/ConfirmBottomSheet';
 import { api, socket } from '../services/api';
 import { EventSettings, Winner } from '../types';
 
 interface DrawPageProps {
   navigate: (route: string) => void;
   isAdminLoggedIn: boolean;
+}
+
+function toDisplayDigits(rawMobile: string): string[] {
+  const safe = String(rawMobile || '').padEnd(11, '*').slice(0, 11);
+  return safe.split('');
 }
 
 export const DrawPage: React.FC<DrawPageProps> = ({ isAdminLoggedIn }) => {
@@ -17,96 +23,138 @@ export const DrawPage: React.FC<DrawPageProps> = ({ isAdminLoggedIn }) => {
   const [isSpinning, setIsSpinning] = useState(false);
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState<{ type: 'error' | 'info'; text: string } | null>(null);
+  const [confirmDrawOpen, setConfirmDrawOpen] = useState(false);
+
+  const spinIntervalRef = useRef<number | null>(null);
 
   useEffect(() => {
-    api.getSettings().then(setSettings);
-    api.getWinners().then(setWinners);
+    const refresh = () => {
+      api.getSettings().then(setSettings);
+      api.getWinners().then(setWinners);
+      if (isAdminLoggedIn) {
+        api.getEligibleDraw().then(list => setEligibleCount(list.length)).catch(() => {});
+      }
+    };
 
-    if (isAdminLoggedIn) {
-      api.getEligibleDraw().then(list => setEligibleCount(list.length));
-    }
+    refresh();
 
-    socket.on('winner_selected', (data) => {
+    const handleWinnerSelected = (data: any) => {
       startWheelAnimation(data.winner);
-    });
+    };
 
-    socket.on('draw_status_changed', (data) => {
+    const handleDrawStatus = (data: any) => {
       setSettings(prev => prev ? { ...prev, draw_active: data.draw_active } : null);
-    });
+    };
 
-    socket.on('competition_status_changed', (data) => {
+    const handleCompetitionStatus = (data: any) => {
       setSettings(prev => prev ? { ...prev, competition_status: data.status } : null);
-    });
+      if (isAdminLoggedIn) {
+        api.getEligibleDraw().then(list => setEligibleCount(list.length)).catch(() => {});
+      }
+    };
 
     const handleSettingsUpdated = (updated: EventSettings) => {
       setSettings(updated);
+      if (isAdminLoggedIn) {
+        api.getEligibleDraw().then(list => setEligibleCount(list.length)).catch(() => {});
+      }
     };
+
+    socket.on('winner_selected', handleWinnerSelected);
+    socket.on('draw_status_changed', handleDrawStatus);
+    socket.on('competition_status_changed', handleCompetitionStatus);
     socket.on('settings_updated', handleSettingsUpdated);
 
     return () => {
-      socket.off('winner_selected');
-      socket.off('draw_status_changed');
-      socket.off('competition_status_changed');
+      if (spinIntervalRef.current !== null) {
+        window.clearInterval(spinIntervalRef.current);
+        spinIntervalRef.current = null;
+      }
+      socket.off('winner_selected', handleWinnerSelected);
+      socket.off('draw_status_changed', handleDrawStatus);
+      socket.off('competition_status_changed', handleCompetitionStatus);
       socket.off('settings_updated', handleSettingsUpdated);
     };
   }, [isAdminLoggedIn]);
 
   const startWheelAnimation = (winnerData: any) => {
+    if (spinIntervalRef.current !== null) {
+      window.clearInterval(spinIntervalRef.current);
+      spinIntervalRef.current = null;
+    }
+
     setIsSpinning(true);
     setCurrentWinner(null);
     setNotice(null);
 
-    const targetMobile = winnerData.mobile;
+    const targetDigits = toDisplayDigits(winnerData?.mobile || '');
     let iterations = 0;
     const maxIterations = 20;
 
-    const interval = setInterval(() => {
+    spinIntervalRef.current = window.setInterval(() => {
       iterations++;
       const randomDigits = Array.from({ length: 11 }, () => Math.floor(Math.random() * 10).toString());
       setSpinningDigits(randomDigits);
 
       if (iterations >= maxIterations) {
-        clearInterval(interval);
-        setSpinningDigits(targetMobile.split(''));
+        if (spinIntervalRef.current !== null) {
+          window.clearInterval(spinIntervalRef.current);
+          spinIntervalRef.current = null;
+        }
+        setSpinningDigits(targetDigits);
         setIsSpinning(false);
         setCurrentWinner(winnerData);
         api.getWinners().then(setWinners);
         if (isAdminLoggedIn) {
-          api.getEligibleDraw().then(list => setEligibleCount(list.length));
+          api.getEligibleDraw().then(list => setEligibleCount(list.length)).catch(() => {});
         }
       }
-    }, 100);
+    }, 95);
   };
 
-  const handleTriggerDraw = async () => {
+  const requestTriggerDraw = () => {
     setNotice(null);
-    if (settings?.competition_status !== 'finished') {
+    if (settings?.competition_mode === 'timed_quiz' && settings?.competition_status !== 'finished') {
       setNotice({ type: 'error', text: 'لطفاً ابتدا مسابقه آنلاین را پایان دهید، سپس قرعه‌کشی را شروع کنید.' });
       return;
     }
-    if (settings?.prize_count && winners.length >= settings.prize_count) {
-      setNotice({ type: 'info', text: `سقف تعداد برندگان (${settings.prize_count} نفر) تکمیل شده است.` });
+    const maxWinners = Number(settings?.prize_count || 5);
+    if (maxWinners > 0 && winners.length >= maxWinners) {
+      setNotice({ type: 'info', text: `سقف تعداد برندگان (${maxWinners} نفر) تکمیل شده است.` });
       return;
     }
+    setConfirmDrawOpen(true);
+  };
+
+  const handleTriggerDraw = async () => {
     setLoading(true);
     try {
       await api.drawWinner();
+      setConfirmDrawOpen(false);
     } catch (err: any) {
+      setConfirmDrawOpen(false);
       setNotice({ type: 'error', text: err.response?.data?.error || 'خطا در اجرای قرعه‌کشی.' });
     } finally {
       setLoading(false);
     }
   };
 
-  const maskMobile = (mobile: string) => {
-    if (!mobile || mobile.length < 11) return '09********';
-    return mobile.substring(0, 2) + 'X***' + mobile.substring(7);
+  const formatDisplayMobile = (mobile: string) => {
+    if (!mobile) return '****';
+    if (mobile.includes('*')) return mobile;
+    if (mobile.length < 7) return '****';
+    return `${mobile.slice(0, 4)}****${mobile.slice(-3)}`;
   };
 
   const badge = settings?.draw_badge_text?.trim() || '';
   const title = settings?.draw_title?.trim() || '';
   const desc = settings?.draw_description?.trim() || '';
   const hasHeader = Boolean(badge || title || desc);
+  const prizeCount = Number(settings?.prize_count || 5);
+  const thresholdLabel = settings
+    ? `${Number(settings.min_passing_score ?? 0)} ${settings.passing_score_mode === 'points' ? 'امتیاز' : 'درصد'}`
+    : '';
+  const allPrizesDrawn = prizeCount > 0 && winners.length >= prizeCount;
 
   return (
     <div className="max-w-6xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-8 sm:py-12 transition-colors">
@@ -152,20 +200,34 @@ export const DrawPage: React.FC<DrawPageProps> = ({ isAdminLoggedIn }) => {
             </div>
             <div>
               <h4 className="text-slate-900 dark:text-white font-bold text-sm">کنترل قرعه‌کشی زنده</h4>
-              <p className="text-slate-500 dark:text-slate-400 text-xs tabular-nums mt-0.5">
-                واجد شرایط: <strong className="text-slate-900 dark:text-white">{eligibleCount} نفر</strong>
-                <span className="mx-2 text-slate-300 dark:text-slate-700">·</span>
-                سقف برندگان: <strong className="text-[#e14974] dark:text-rose-400">{settings?.prize_count || 5} نفر</strong>
+              <p className="text-slate-500 dark:text-slate-400 text-xs tabular-nums mt-0.5 flex flex-wrap justify-center sm:justify-start gap-x-2 gap-y-0.5">
+                <span>واجد شرایط: <strong className="text-slate-900 dark:text-white">{eligibleCount} نفر</strong></span>
+                <span className="text-slate-300 dark:text-slate-700">·</span>
+                <span>برندگان: <strong className="text-[#e14974] dark:text-rose-400">{winners.length} از {prizeCount}</strong></span>
+                {thresholdLabel && (
+                  <>
+                    <span className="text-slate-300 dark:text-slate-700">·</span>
+                    <span>حد نصاب: <strong className="text-slate-900 dark:text-white">{thresholdLabel}</strong></span>
+                  </>
+                )}
+                <span className="text-slate-300 dark:text-slate-700">·</span>
+                <span>{settings?.allow_repeat_winners === 1 ? 'برنده تکراری مجاز' : 'بدون برنده تکراری'}</span>
               </p>
             </div>
           </div>
           <button
             type="button"
-            onClick={handleTriggerDraw}
-            disabled={loading || isSpinning}
+            onClick={requestTriggerDraw}
+            disabled={loading || isSpinning || allPrizesDrawn}
             className="w-full sm:w-auto bg-gradient-to-l from-[#e14974] via-[#f0606b] to-[#f4824f] text-white font-bold px-8 py-3.5 rounded-full transition-all shadow-[0_12px_28px_-8px_rgba(240,96,107,0.58)] hover:shadow-[0_16px_36px_-8px_rgba(240,96,107,0.75)] hover:-translate-y-0.5 disabled:opacity-50 text-sm cursor-pointer whitespace-nowrap min-h-[48px]"
           >
-            {isSpinning ? 'در حال چرخش گردونه...' : 'انتخاب برنده بعدی'}
+            {isSpinning
+              ? 'در حال چرخش گردونه...'
+              : allPrizesDrawn
+                ? 'تمام برندگان انتخاب شدند'
+                : winners.length === 0
+                  ? 'انتخاب نفر اول'
+                  : `انتخاب نفر ${winners.length + 1}`}
           </button>
         </div>
       )}
@@ -198,18 +260,30 @@ export const DrawPage: React.FC<DrawPageProps> = ({ isAdminLoggedIn }) => {
         </div>
 
         {currentWinner && !isSpinning && (
-          <div className="relative bg-gradient-to-br from-emerald-500/10 to-teal-500/5 border border-emerald-500/25 rounded-3xl p-6 max-w-md mx-auto">
-            <div className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-bold text-sm mb-2">
+          <div className="relative bg-gradient-to-br from-emerald-500/10 to-teal-500/5 border border-emerald-500/25 rounded-3xl p-6 max-w-md mx-auto space-y-1.5">
+            <div className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-bold text-sm">
               <SolarIcon name="check-circle" className="w-5 h-5" />
               <span>تبریک! برنده مشخص شد</span>
             </div>
             <div className="text-slate-900 dark:text-white text-2xl font-black">
               {currentWinner.first_name} {currentWinner.last_name}
             </div>
-            <div className="text-[#e14974] dark:text-rose-400 text-sm font-semibold tabular-nums mt-1">
-              {maskMobile(currentWinner.mobile)}
+            {currentWinner.organization && (
+              <div className="inline-flex items-center justify-center gap-1.5 text-xs sm:text-sm text-slate-600 dark:text-slate-300">
+                <SolarIcon name="building" className="w-4 h-4 text-[#e14974] dark:text-rose-400" />
+                <span>{currentWinner.organization}</span>
+              </div>
+            )}
+            <div className="text-[#e14974] dark:text-rose-400 text-sm font-semibold tabular-nums" dir="ltr">
+              {formatDisplayMobile(currentWinner.mobile)}
             </div>
-            <div className="text-xs text-slate-500 dark:text-slate-400 mt-2">
+            {currentWinner.selected_answer && (
+              <div className="text-xs text-slate-600 dark:text-slate-300 pt-1">
+                پاسخ صحیح انتخاب‌شده:{' '}
+                <strong className="text-emerald-700 dark:text-emerald-400">{currentWinner.selected_answer}</strong>
+              </div>
+            )}
+            <div className="text-xs text-slate-500 dark:text-slate-400 pt-1">
               {currentWinner.prize_title}
             </div>
           </div>
@@ -223,7 +297,7 @@ export const DrawPage: React.FC<DrawPageProps> = ({ isAdminLoggedIn }) => {
             <SolarIcon name="award" className="w-5 h-5 text-[#e14974] dark:text-rose-400" />
             <span>فهرست برندگان قرعه‌کشی</span>
             <span className="text-sm font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
-              ({winners.length})
+              ({winners.length}{prizeCount > 0 ? ` / ${prizeCount}` : ''})
             </span>
           </h3>
         </div>
@@ -242,7 +316,7 @@ export const DrawPage: React.FC<DrawPageProps> = ({ isAdminLoggedIn }) => {
                 <div className="absolute top-0 end-0 bg-gradient-to-l from-[#e14974] to-[#f4824f] text-white px-3.5 py-1 rounded-es-2xl text-[11px] font-bold tabular-nums">
                   رتبه {winner.rank}
                 </div>
-                <div className="flex items-center gap-3.5 mb-4">
+                <div className="flex items-center gap-3.5 mb-3">
                   <div className="w-11 h-11 bg-gradient-to-br from-rose-500/15 to-orange-400/15 text-[#e14974] dark:text-rose-400 rounded-2xl flex items-center justify-center shrink-0">
                     <SolarIcon name="trophy" className="w-5 h-5" />
                   </div>
@@ -250,11 +324,26 @@ export const DrawPage: React.FC<DrawPageProps> = ({ isAdminLoggedIn }) => {
                     <h4 className="text-slate-900 dark:text-white font-bold truncate">
                       {winner.first_name} {winner.last_name}
                     </h4>
-                    <p className="text-xs text-[#e14974] dark:text-rose-400 font-medium tabular-nums">
-                      {maskMobile(winner.mobile)}
+                    <p className="text-xs text-[#e14974] dark:text-rose-400 font-medium tabular-nums" dir="ltr">
+                      {isAdminLoggedIn ? winner.mobile : formatDisplayMobile(winner.mobile)}
                     </p>
                   </div>
                 </div>
+                {(winner.organization || winner.selected_answer) && (
+                  <div className="space-y-1 mb-3 text-xs text-slate-600 dark:text-slate-300">
+                    {winner.organization && (
+                      <div className="flex items-center gap-1.5 truncate">
+                        <SolarIcon name="building" className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span className="truncate">{winner.organization}</span>
+                      </div>
+                    )}
+                    {winner.selected_answer && (
+                      <div className="truncate">
+                        پاسخ: <strong className="text-emerald-700 dark:text-emerald-400">{winner.selected_answer}</strong>
+                      </div>
+                    )}
+                  </div>
+                )}
                 <div className="text-xs text-slate-500 dark:text-slate-400 pt-3 border-t border-slate-100 dark:border-white/5 flex items-center justify-between gap-2">
                   <span className="truncate">{winner.prize_title}</span>
                   <span className="tabular-nums shrink-0">{new Date(winner.drawn_at).toLocaleTimeString('fa-IR')}</span>
@@ -264,6 +353,19 @@ export const DrawPage: React.FC<DrawPageProps> = ({ isAdminLoggedIn }) => {
           </div>
         )}
       </section>
+
+      <ConfirmBottomSheet
+        open={confirmDrawOpen}
+        tone="primary"
+        icon="gift"
+        title={winners.length === 0 ? 'انتخاب نفر اول قرعه‌کشی' : `انتخاب برنده شماره ${winners.length + 1}`}
+        description={`آیا می‌خواهید گردونه قرعه‌کشی از میان ${eligibleCount} نفر واجد شرایط بچرخد و برنده بعدی انتخاب شود؟`}
+        confirmLabel="شروع قرعه‌کشی"
+        cancelLabel="انصراف"
+        loading={loading}
+        onConfirm={handleTriggerDraw}
+        onCancel={() => setConfirmDrawOpen(false)}
+      />
     </div>
   );
 };

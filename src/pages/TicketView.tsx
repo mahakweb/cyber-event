@@ -1,7 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { SolarIcon } from '../components/SolarIcon';
 import { api } from '../services/api';
 import { EventSettings, Registrant } from '../types';
+import { safeImageUrl } from '../utils/safeUrl';
+import { printTicketElement, usePrintableTicket } from '../utils/printTicket';
 
 interface TicketViewProps {
   token: string;
@@ -12,6 +14,8 @@ export const TicketView: React.FC<TicketViewProps> = ({ token, navigate }) => {
   const [ticketData, setTicketData] = useState<{ registrant: Registrant; settings: EventSettings; qrCode: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const ticketPrintRef = useRef<HTMLElement | null>(null);
+  usePrintableTicket(ticketPrintRef, Boolean(ticketData));
 
   useEffect(() => {
     setLoading(true);
@@ -85,7 +89,10 @@ export const TicketView: React.FC<TicketViewProps> = ({ token, navigate }) => {
       </button>
 
       {/* Boarding-Pass Inspired Digital Event Ticket */}
-      <article className="bg-white/95 dark:bg-[#111629]/92 backdrop-blur-xl rounded-[2rem] sm:rounded-[2.5rem] border border-white dark:border-white/10 shadow-[0_24px_70px_-24px_rgba(15,23,42,0.14)] dark:shadow-[0_28px_80px_-24px_rgba(0,0,0,0.75)] overflow-hidden print:shadow-none print:border-slate-300 transition-colors">
+      <article
+        ref={ticketPrintRef}
+        className="printable-ticket bg-white/95 dark:bg-[#111629]/92 backdrop-blur-xl rounded-[2rem] sm:rounded-[2.5rem] border border-white dark:border-white/10 shadow-[0_24px_70px_-24px_rgba(15,23,42,0.14)] dark:shadow-[0_28px_80px_-24px_rgba(0,0,0,0.75)] overflow-hidden transition-colors"
+      >
         {/* Top Coral Accent Ribbon */}
         <div className="h-1.5 w-full bg-gradient-to-l from-[#e14974] via-[#f0606b] to-[#f4824f]" />
 
@@ -94,12 +101,12 @@ export const TicketView: React.FC<TicketViewProps> = ({ token, navigate }) => {
           <div className="flex flex-wrap items-center justify-between gap-4 pb-6 mb-6 border-b border-dashed border-slate-200 dark:border-slate-700/80">
             <div className="flex items-center gap-3.5 min-w-0">
               <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-rose-500/15 to-orange-400/15 text-[#e14974] dark:text-rose-400 flex items-center justify-center shrink-0 overflow-hidden">
-                {settings.header_logo_url ? (
+                {safeImageUrl(settings.header_logo_url) ? (
                   <img
-                    src={settings.header_logo_url}
+                    src={safeImageUrl(settings.header_logo_url)}
                     alt={settings.event_title?.trim() || 'لوگو'}
                     referrerPolicy="no-referrer"
-                    className="w-full h-full object-contain p-1 bg-white/95 dark:bg-slate-900/80"
+                    className="ticket-logo-img w-full h-full object-contain p-1 bg-white/95 dark:bg-slate-900/80"
                   />
                 ) : (
                   <SolarIcon name={settings.header_icon || 'shield'} className="w-6 h-6" />
@@ -124,7 +131,7 @@ export const TicketView: React.FC<TicketViewProps> = ({ token, navigate }) => {
           </div>
 
           {/* Main Ticket Body */}
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-8 items-center mb-8">
+          <div className="ticket-print-body-grid grid grid-cols-1 md:grid-cols-12 gap-8 items-center mb-8">
             <div className="md:col-span-7 space-y-5 text-center md:text-start">
               <div>
                 <span className="text-xs text-slate-500 dark:text-slate-400 block mb-1">
@@ -189,7 +196,7 @@ export const TicketView: React.FC<TicketViewProps> = ({ token, navigate }) => {
 
           {/* Optional Event Details */}
           {hasDetails && (
-            <div className="border-t border-dashed border-slate-200 dark:border-slate-700/80 pt-6 mb-8 grid grid-cols-1 sm:grid-cols-3 gap-4 text-sm">
+            <div className="ticket-print-meta-grid border-t border-dashed border-slate-200 dark:border-slate-700/80 pt-6 mb-8 grid grid-cols-1 sm:grid-cols-3 gap-4 text-sm">
               {eventDate && (
                 <div className="flex items-start gap-2.5 text-slate-700 dark:text-slate-300">
                   <SolarIcon name="calendar" className="w-4 h-4 text-[#e14974] dark:text-rose-400 mt-0.5" />
@@ -224,7 +231,7 @@ export const TicketView: React.FC<TicketViewProps> = ({ token, navigate }) => {
           <div className="flex justify-center print:hidden">
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={() => printTicketElement(ticketPrintRef.current)}
               className="inline-flex items-center justify-center gap-2.5 bg-gradient-to-l from-[#e14974] via-[#f0606b] to-[#f4824f] text-white font-bold px-9 py-3.5 rounded-full transition-all shadow-[0_12px_30px_-8px_rgba(240,96,107,0.58)] hover:shadow-[0_16px_38px_-8px_rgba(240,96,107,0.75)] hover:-translate-y-0.5 text-sm cursor-pointer min-h-[48px]"
             >
               <SolarIcon name="printer" className="w-5 h-5" />
