@@ -263,6 +263,12 @@ export const api = {
       active: number;
       title: string;
       subtitle: string;
+      source: 'builtin' | 'file';
+      file_url: string;
+      file_name: string;
+      file_type: '' | 'pdf' | 'pptx';
+      file_pages: number;
+      file_uploaded_at: string | null;
     };
   },
   getAdminPresentationSlides: async () => {
@@ -275,7 +281,42 @@ export const api = {
       nav_presentation_label: string;
       title: string;
       subtitle: string;
+      source: 'builtin' | 'file';
+      file_url: string;
+      file_name: string;
+      file_type: '' | 'pdf' | 'pptx';
+      file_pages: number;
+      file_uploaded_at: string | null;
+      pptx_converter_available: boolean;
     };
+  },
+  setPresentationMode: async (source: 'builtin' | 'file') => {
+    const res = await axios.post('/api/admin/presentation/mode', { source });
+    return res.data;
+  },
+  uploadPresentationFile: async (file: File, onProgress?: (pct: number) => void) => {
+    const arrayBuf = await file.arrayBuffer();
+    const res = await axios.post('/api/admin/presentation/upload', arrayBuf, {
+      headers: {
+        'Content-Type': file.type || 'application/octet-stream',
+        'X-File-Name': encodeURIComponent(file.name),
+      },
+      onUploadProgress: (evt) => {
+        if (onProgress && evt.total) {
+          onProgress(Math.round((evt.loaded / evt.total) * 100));
+        }
+      },
+      timeout: 120000,
+    });
+    return res.data;
+  },
+  updatePresentationFileMeta: async (pages: number) => {
+    const res = await axios.post('/api/admin/presentation/file/meta', { pages });
+    return res.data as { success: boolean; file_pages: number };
+  },
+  deletePresentationFile: async () => {
+    const res = await axios.delete('/api/admin/presentation/file');
+    return res.data;
   },
   createPresentationSlide: async (payload: any) => {
     const res = await axios.post('/api/admin/presentation/slides', payload);

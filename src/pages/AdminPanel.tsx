@@ -91,6 +91,8 @@ const LOG_ACTION_LABELS: Record<string, string> = {
   DELETE_SLIDE: 'حذف اسلاید ارائه',
   REORDER_SLIDES: 'تغییر ترتیب اسلایدها',
   RESET_SLIDES: 'بازنشانی اسلایدها',
+  UPLOAD_PRESENTATION_FILE: 'بارگذاری فایل ارائه',
+  DELETE_PRESENTATION_FILE: 'حذف فایل ارائه',
 };
 
 const SETTINGS_SUBTABS: { id: SettingsSubTab; label: string; icon: string }[] = [

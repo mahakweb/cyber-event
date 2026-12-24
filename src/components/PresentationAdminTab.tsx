@@ -15,6 +15,7 @@ import {
   CANVAS_W,
   CANVAS_H,
 } from './PresentationSlideCanvas';
+import { PdfSlideViewer } from './PdfSlideViewer';
 import { SolarIcon } from './SolarIcon';
 import { safeImageUrl } from '../utils/safeUrl';
 import type { ConfirmSheetTone } from './ConfirmBottomSheet';
@@ -120,6 +121,16 @@ export const PresentationAdminTab: React.FC<PresentationAdminTabProps> = ({
   requestConfirm,
 }) => {
   const [slides, setSlides] = useState<PresentationSlide[]>([]);
+  const [source, setSource] = useState<'builtin' | 'file'>('builtin');
+  const [fileUrl, setFileUrl] = useState<string>('');
+  const [fileName, setFileName] = useState<string>('');
+  const [fileType, setFileType] = useState<'' | 'pdf' | 'pptx'>('');
+  const [filePages, setFilePages] = useState<number>(0);
+  const [fileUploadedAt, setFileUploadedAt] = useState<string | null>(null);
+  const [pptxConverterAvailable, setPptxConverterAvailable] = useState<boolean>(false);
+  const [uploading, setUploading] = useState<boolean>(false);
+  const [uploadProgress, setUploadProgress] = useState<number>(0);
+  const [dragOver, setDragOver] = useState<boolean>(false);
   const [currentIndex, setCurrentIndex] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(true);
   const [busy, setBusy] = useState<boolean>(false);
@@ -128,16 +139,26 @@ export const PresentationAdminTab: React.FC<PresentationAdminTabProps> = ({
   const [editingSlide, setEditingSlide] = useState<PresentationSlide | null>(null);
   const [savingSlide, setSavingSlide] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const deckFileInputRef = useRef<HTMLInputElement>(null);
+  const filePagesRef = useRef<number>(0);
+  filePagesRef.current = filePages;
 
   const showNotice = (type: 'success' | 'error', text: string) => {
     setNotice({ type, text });
-    setTimeout(() => setNotice(null), 3500);
+    setTimeout(() => setNotice(null), 5000);
   };
 
   const fetchSlides = useCallback(async () => {
     try {
       const data = await api.getAdminPresentationSlides();
       setSlides(Array.isArray(data.slides) ? data.slides : []);
+      setSource(data.source === 'file' ? 'file' : 'builtin');
+      setFileUrl(typeof data.file_url === 'string' ? data.file_url : '');
+      setFileName(typeof data.file_name === 'string' ? data.file_name : '');
+      setFileType(data.file_type === 'pdf' || data.file_type === 'pptx' ? data.file_type : '');
+      setFilePages(typeof data.file_pages === 'number' ? data.file_pages : 0);
+      setFileUploadedAt(data.file_uploaded_at || null);
+      setPptxConverterAvailable(Boolean(data.pptx_converter_available));
       setCurrentIndex(typeof data.current_index === 'number' ? data.current_index : 0);
       if (data.nav_presentation_label) setNavLabelDraft(data.nav_presentation_label);
     } catch (err: any) {
@@ -152,9 +173,30 @@ export const PresentationAdminTab: React.FC<PresentationAdminTabProps> = ({
     const onSlideChanged = (payload: { current_index?: number }) => {
       if (typeof payload?.current_index === 'number') setCurrentIndex(payload.current_index);
     };
+    const onPresentationUpdated = (payload: {
+      source?: 'builtin' | 'file';
+      file_url?: string;
+      file_name?: string;
+      file_type?: '' | 'pdf' | 'pptx';
+      file_pages?: number;
+      file_uploaded_at?: string | null;
+      current_index?: number;
+    }) => {
+      if (payload?.source === 'file' || payload?.source === 'builtin') setSource(payload.source);
+      if (typeof payload?.file_url === 'string') setFileUrl(payload.file_url);
+      if (typeof payload?.file_name === 'string') setFileName(payload.file_name);
+      if (payload?.file_type === '' || payload?.file_type === 'pdf' || payload?.file_type === 'pptx') {
+        setFileType(payload.file_type);
+      }
+      if (typeof payload?.file_pages === 'number') setFilePages(payload.file_pages);
+      if (payload?.file_uploaded_at !== undefined) setFileUploadedAt(payload.file_uploaded_at || null);
+      if (typeof payload?.current_index === 'number') setCurrentIndex(payload.current_index);
+    };
     socket.on('presentation_slide_changed', onSlideChanged);
+    socket.on('presentation_updated', onPresentationUpdated);
     return () => {
       socket.off('presentation_slide_changed', onSlideChanged);
+      socket.off('presentation_updated', onPresentationUpdated);
     };
   }, [fetchSlides]);
 
@@ -165,8 +207,116 @@ export const PresentationAdminTab: React.FC<PresentationAdminTabProps> = ({
   }, [settings?.nav_presentation_label]);
 
   const activeSlides = slides.filter((s) => s.active === 1);
-  const safeCurrentIdx = Math.max(0, Math.min(Math.max(0, activeSlides.length - 1), currentIndex));
+  const isFileMode = source === 'file' && Boolean(fileUrl);
+  const liveTotalCount = isFileMode ? Math.max(1, filePages) : activeSlides.length;
+  const safeCurrentIdx = Math.max(0, Math.min(Math.max(0, liveTotalCount - 1), currentIndex));
   const currentLiveSlide = activeSlides[safeCurrentIdx];
+
+  const handleSwitchMode = async (nextSource: 'builtin' | 'file') => {
+    if (nextSource === source || busy) return;
+    if (nextSource === 'file' && !fileUrl) {
+      showNotice('error', 'ابتدا یک فایل PDF یا پاورپوینت بارگذاری کنید.');
+      deckFileInputRef.current?.click();
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api.setPresentationMode(nextSource);
+      setSource(nextSource);
+      if (typeof res?.current_index === 'number') setCurrentIndex(res.current_index);
+      if (res?.settings) onSettingsChanged(res.settings);
+      showNotice(
+        'success',
+        nextSource === 'file'
+          ? 'ارائه روی فایل آپلودشده قرار گرفت و برای همه حضار به‌روزرسانی شد.'
+          : 'ارائه روی اسلایدهای آماده سایت قرار گرفت و برای همه حضار به‌روزرسانی شد.'
+      );
+    } catch (err: any) {
+      showNotice('error', err?.response?.data?.error || 'خطا در تغییر حالت ارائه');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const processPresentationUpload = async (file: File) => {
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    if (ext !== 'pdf' && ext !== 'pptx') {
+      showNotice('error', 'فقط فایل‌های PDF (.pdf) یا پاورپوینت (.pptx) پشتیبانی می‌شوند.');
+      return;
+    }
+    if (file.size > 60 * 1024 * 1024) {
+      showNotice('error', 'حجم فایل نباید بیشتر از ۶۰ مگابایت باشد.');
+      return;
+    }
+    setUploading(true);
+    setUploadProgress(0);
+    try {
+      const res = await api.uploadPresentationFile(file, (pct) => setUploadProgress(pct));
+      setSource('file');
+      setFileUrl(res.file_url || '');
+      setFileName(res.file_name || file.name);
+      setFileType(res.file_type || ext);
+      setFilePages(typeof res.file_pages === 'number' ? res.file_pages : 1);
+      setFileUploadedAt(res.file_uploaded_at || new Date().toISOString());
+      setCurrentIndex(0);
+      if (res?.settings) onSettingsChanged(res.settings);
+      showNotice(
+        'success',
+        ext === 'pptx'
+          ? 'فایل پاورپوینت با موفقیت تبدیل شد و روی صفحه ارائه زنده فعال گردید.'
+          : 'فایل PDF با موفقیت بارگذاری شد و روی صفحه ارائه زنده فعال گردید.'
+      );
+    } catch (err: any) {
+      const msg = err?.response?.data?.error || 'خطا در بارگذاری فایل ارائه';
+      showNotice('error', msg);
+    } finally {
+      setUploading(false);
+      setUploadProgress(0);
+    }
+  };
+
+  const handleDeckFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (file) processPresentationUpload(file);
+  };
+
+  const handleDeckDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragOver(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) processPresentationUpload(file);
+  };
+
+  const handleDeleteUploadedFile = () => {
+    if (!fileUrl) return;
+    requestConfirm({
+      title: 'حذف فایل ارائه آپلودشده',
+      message: `آیا از حذف فایل «${fileName || 'فایل ارائه'}» مطمئن هستید؟ پس از حذف، نمایش زنده به‌صورت خودکار به اسلایدهای آماده سایت برمی‌گردد.`,
+      confirmLabel: 'حذف فایل',
+      tone: 'danger',
+      icon: 'trash',
+      onConfirm: async () => {
+        const res = await api.deletePresentationFile();
+        setFileUrl('');
+        setFileName('');
+        setFileType('');
+        setFilePages(0);
+        setFileUploadedAt(null);
+        setSource('builtin');
+        setCurrentIndex(0);
+        if (res?.settings) onSettingsChanged(res.settings);
+        showNotice('success', 'فایل ارائه حذف شد و نمایش به اسلایدهای آماده سایت بازگشت.');
+      },
+    });
+  };
+
+  const handlePdfLoaded = useCallback((numPages: number) => {
+    if (numPages > 0 && numPages !== filePagesRef.current) {
+      setFilePages(numPages);
+      api.updatePresentationFileMeta(numPages).catch(() => {});
+    }
+  }, []);
 
   const handleToggleSetting = async (key: 'show_nav_presentation' | 'presentation_active', nextVal: number) => {
     setBusy(true);
@@ -386,6 +536,196 @@ export const PresentationAdminTab: React.FC<PresentationAdminTabProps> = ({
         </div>
       )}
 
+      {/* Presentation Source Mode Switcher & PDF/PPTX File Upload */}
+      <div className="rounded-3xl bg-white dark:bg-[#111629] border border-slate-200/80 dark:border-white/10 p-5 sm:p-6 space-y-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <h2 className="text-lg font-black text-slate-900 dark:text-white">منبع نمایش ارائه زنده</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              می‌توانید بین اسلایدهای آماده سایت یا یک فایل PDF / پاورپوینت دلخواه در هر لحظه جابه‌جا شوید.
+            </p>
+          </div>
+
+          <div className="inline-flex p-1 rounded-2xl bg-slate-100 dark:bg-slate-900/90 border border-slate-200/80 dark:border-white/10 self-start lg:self-auto">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => handleSwitchMode('builtin')}
+              className={`px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap ${
+                source === 'builtin'
+                  ? 'bg-gradient-to-l from-[#e14974] to-[#f4824f] text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <SolarIcon name="layers" className="w-4 h-4" />
+              <span>اسلایدهای آماده سایت</span>
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => handleSwitchMode('file')}
+              className={`px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap ${
+                source === 'file'
+                  ? 'bg-gradient-to-l from-[#e14974] to-[#f4824f] text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <SolarIcon name="file-text" className="w-4 h-4" />
+              <span>فایل آپلودشده (PDF / پاورپوینت)</span>
+            </button>
+          </div>
+        </div>
+
+        <input
+          ref={deckFileInputRef}
+          type="file"
+          accept=".pdf,.pptx,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation"
+          className="hidden"
+          onChange={handleDeckFileInputChange}
+        />
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+          {/* Upload / Replace Dropzone */}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={handleDeckDrop}
+            onClick={() => !uploading && deckFileInputRef.current?.click()}
+            className={`lg:col-span-7 rounded-2xl border-2 border-dashed p-5 flex flex-col sm:flex-row items-center justify-between gap-4 transition-colors cursor-pointer ${
+              dragOver
+                ? 'border-[#e14974] bg-rose-50/70 dark:bg-rose-500/10'
+                : 'border-slate-300/90 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-900/50 hover:border-rose-400/80'
+            }`}
+          >
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="w-12 h-12 rounded-2xl bg-rose-500/10 text-[#e14974] dark:text-rose-400 flex items-center justify-center shrink-0">
+                <SolarIcon name="upload" className="w-6 h-6" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-bold text-slate-900 dark:text-white">
+                  {uploading
+                    ? uploadProgress < 100
+                      ? `در حال بارگذاری فایل... (${uploadProgress}%)`
+                      : 'در حال پردازش و آماده‌سازی اسلایدها...'
+                    : fileUrl
+                    ? 'جایگزینی فایل ارائه (کلیک یا رها کردن فایل)'
+                    : 'بارگذاری فایل PDF یا پاورپوینت (.pptx)'}
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  حداکثر ۶۰ مگابایت · با بارگذاری، فایل جدید بلافاصله برای همه حضار فعال می‌شود.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={uploading}
+              onClick={(e) => {
+                e.stopPropagation();
+                deckFileInputRef.current?.click();
+              }}
+              className="px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold shrink-0 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            >
+              {uploading ? 'صبر کنید...' : fileUrl ? 'تعویض فایل' : 'انتخاب فایل'}
+            </button>
+          </div>
+
+          {/* Current Uploaded File Summary */}
+          <div className="lg:col-span-5 rounded-2xl border border-slate-200/80 dark:border-white/10 bg-slate-50/70 dark:bg-slate-900/60 p-4 flex flex-col justify-between gap-3">
+            {fileUrl ? (
+              <>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-[#be123c] dark:text-rose-300 mb-1">
+                      {source === 'file' ? 'در حال پخش روی صحنه' : 'فایل ذخیره‌شده (غیرفعال)'}
+                    </div>
+                    <div className="text-sm font-black text-slate-900 dark:text-white truncate" title={fileName}>
+                      {fileName || 'presentation.pdf'}
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span>{fileType === 'pptx' ? 'پاورپوینت تبدیل‌شده' : 'سند PDF'}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="tabular-nums">{filePages > 0 ? `${filePages} صفحه` : 'محاسبه خودکار'}</span>
+                      {fileUploadedAt && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="tabular-nums">
+                            {new Date(fileUploadedAt).toLocaleString('fa-IR', {
+                              month: 'short',
+                              day: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleDeleteUploadedFile}
+                    disabled={busy || uploading}
+                    title="حذف فایل"
+                    className="w-9 h-9 rounded-xl bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-300 flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-40"
+                  >
+                    <SolarIcon name="trash" className="w-4 h-4" />
+                  </button>
+                </div>
+                {source !== 'file' && (
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchMode('file')}
+                    className="w-full py-2 rounded-xl bg-[#e14974] text-white text-xs font-bold cursor-pointer"
+                  >
+                    فعال‌سازی این فایل برای نمایش زنده
+                  </button>
+                )}
+              </>
+            ) : (
+              <div className="h-full flex flex-col justify-center gap-1.5 text-center py-2">
+                <div className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                  هنوز فایلی بارگذاری نشده است
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  در حال حاضر اسلایدهای آماده سایت نمایش داده می‌شوند.
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {uploading && (
+          <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+            <div
+              className="h-full bg-gradient-to-l from-[#e14974] to-[#f4824f] transition-all duration-200"
+              style={{ width: `${Math.max(4, uploadProgress)}%` }}
+            />
+          </div>
+        )}
+
+        <div className="rounded-2xl px-4 py-3 bg-amber-50/80 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/25 text-xs text-amber-900 dark:text-amber-200 leading-relaxed flex items-start gap-2.5">
+          <SolarIcon name="alert-circle" className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-300" />
+          <span>
+            برای حفظ کامل <strong>رنگ‌ها، آیکون‌ها، فونت‌های فارسی و جهت راست‌به‌چپ/چپ‌به‌راست</strong> پاورپوینت، در Microsoft PowerPoint از مسیر{' '}
+            <strong dir="ltr">File → Save As → PDF</strong> خروجی بگیرید و همان PDF را بارگذاری کنید.
+            {pptxConverterAvailable
+              ? ' تبدیل مستقیم .pptx روی سرور توسط LibreOffice انجام می‌شود که ممکن است بعضی فونت‌های ویندوزی یا افکت‌های خاص پاورپوینت را دقیقاً بازتولید نکند.'
+              : (
+                <>
+                  {' '}برای تبدیل مستقیم <strong>.pptx</strong> روی سرور Ubuntu، نصب{' '}
+                  <code className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 font-mono text-[11px] dir-ltr inline-block">
+                    libreoffice fonts-noto-core fonts-dejavu
+                  </code>{' '}
+                  لازم است.
+                </>
+              )}
+          </span>
+        </div>
+      </div>
+
       {/* Visibility & Link Settings + Live Presenter Remote */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         <div className="xl:col-span-5 rounded-3xl bg-white dark:bg-[#111629] border border-slate-200/80 dark:border-white/10 p-5 sm:p-6 space-y-5">
@@ -475,15 +815,28 @@ export const PresentationAdminTab: React.FC<PresentationAdminTabProps> = ({
             <div>
               <h2 className="text-lg font-black text-slate-900 dark:text-white">کنترل زنده سخنران</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                اسلاید فعلی به‌صورت لحظه‌ای روی صفحه همه حضار ({activeSlides.length} اسلاید فعال) نمایش داده می‌شود
+                {isFileMode
+                  ? `صفحه فعلی فایل «${fileName || 'ارائه'}» به‌صورت لحظه‌ای روی صفحه همه حضار هم‌زمان می‌شود`
+                  : `اسلاید فعلی به‌صورت لحظه‌ای روی صفحه همه حضار (${activeSlides.length} اسلاید فعال) نمایش داده می‌شود`}
               </p>
             </div>
             <span className="text-sm font-black tabular-nums text-[#be123c] dark:text-rose-300">
-              اسلاید {activeSlides.length > 0 ? safeCurrentIdx + 1 : 0} از {activeSlides.length}
+              {isFileMode
+                ? `صفحه ${safeCurrentIdx + 1} از ${liveTotalCount}`
+                : `اسلاید ${activeSlides.length > 0 ? safeCurrentIdx + 1 : 0} از ${activeSlides.length}`}
             </span>
           </div>
 
-          {currentLiveSlide ? (
+          {isFileMode ? (
+            <div className="relative w-full aspect-video rounded-2xl overflow-hidden border border-slate-200 dark:border-white/10 bg-[#0d1226]">
+              <PdfSlideViewer
+                fileUrl={fileUrl}
+                pageIndex={safeCurrentIdx}
+                compact
+                onDocumentLoaded={handlePdfLoaded}
+              />
+            </div>
+          ) : currentLiveSlide ? (
             <MiniPreview
               slide={currentLiveSlide}
               allSlides={activeSlides}
@@ -517,7 +870,7 @@ export const PresentationAdminTab: React.FC<PresentationAdminTabProps> = ({
               </button>
               <button
                 type="button"
-                disabled={busy || safeCurrentIdx >= activeSlides.length - 1}
+                disabled={busy || safeCurrentIdx >= liveTotalCount - 1}
                 onClick={() => handlePresenterNav({ direction: 'next' })}
                 className="h-10 px-5 rounded-xl bg-gradient-to-l from-[#e14974] to-[#f4824f] text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-40 cursor-pointer shadow-md"
               >
@@ -525,17 +878,48 @@ export const PresentationAdminTab: React.FC<PresentationAdminTabProps> = ({
                 <SolarIcon name="chevron-left" className="w-4 h-4" />
               </button>
             </div>
-            {currentLiveSlide && (
+            {isFileMode ? (
               <button
                 type="button"
-                onClick={() => setEditingSlide(JSON.parse(JSON.stringify(currentLiveSlide)))}
+                onClick={() => deckFileInputRef.current?.click()}
                 className="h-10 px-3.5 rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
               >
-                <SolarIcon name="edit" className="w-4 h-4" />
-                <span>ویرایش همین اسلاید</span>
+                <SolarIcon name="upload" className="w-4 h-4" />
+                <span>تعویض فایل</span>
               </button>
+            ) : (
+              currentLiveSlide && (
+                <button
+                  type="button"
+                  onClick={() => setEditingSlide(JSON.parse(JSON.stringify(currentLiveSlide)))}
+                  className="h-10 px-3.5 rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <SolarIcon name="edit" className="w-4 h-4" />
+                  <span>ویرایش همین اسلاید</span>
+                </button>
+              )
             )}
           </div>
+
+          {isFileMode && liveTotalCount > 1 && (
+            <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none pt-1 border-t border-slate-200/70 dark:border-white/5">
+              {Array.from({ length: liveTotalCount }).map((_, idx) => (
+                <button
+                  key={`admin-pdf-page-${idx}`}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handlePresenterNav({ index: idx })}
+                  className={`shrink-0 min-w-[38px] h-8 px-2.5 rounded-lg text-xs font-bold tabular-nums border cursor-pointer transition-colors ${
+                    idx === safeCurrentIdx
+                      ? 'bg-[#e14974] text-white border-[#e14974]'
+                      : 'bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-rose-300'
+                  }`}
+                >
+                  {idx + 1}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
@@ -543,9 +927,13 @@ export const PresentationAdminTab: React.FC<PresentationAdminTabProps> = ({
       <div className="rounded-3xl bg-white dark:bg-[#111629] border border-slate-200/80 dark:border-white/10 p-5 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
           <div>
-            <h2 className="text-lg font-black text-slate-900 dark:text-white">مدیریت اسلایدها ({slides.length})</h2>
+            <h2 className="text-lg font-black text-slate-900 dark:text-white">
+              مدیریت اسلایدهای آماده سایت ({slides.length})
+            </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              اسلاید جدید بسازید، متن‌ها و آیکون‌ها و تصاویر را ویرایش کنید یا ترتیب نمایش را تغییر دهید.
+              {isFileMode
+                ? 'در حال حاضر فایل آپلودشده روی صحنه است؛ اسلایدهای آماده زیر محفوظ هستند و با تغییر حالت دوباره فعال می‌شوند.'
+                : 'اسلاید جدید بسازید، متن‌ها و آیکون‌ها و تصاویر را ویرایش کنید یا ترتیب نمایش را تغییر دهید.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">

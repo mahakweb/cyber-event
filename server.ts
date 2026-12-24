@@ -4,9 +4,13 @@ import { createServer } from 'http';
 import { Server } from 'socket.io';
 import path from 'path';
 import fs from 'fs';
+import os from 'os';
 import { fileURLToPath } from 'url';
 import crypto from 'crypto';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 import QRCode from 'qrcode';
+const execFileAsync = promisify(execFile);
 import {
   buildDefaultPresentationSlides,
   SLIDE_LAYOUT_OPTIONS,
@@ -239,6 +243,12 @@ interface EventSettings {
   presentation_subtitle: string;
   presentation_active: number;
   presentation_current_index: number;
+  presentation_source: 'builtin' | 'file';
+  presentation_file_url: string;
+  presentation_file_name: string;
+  presentation_file_type: '' | 'pdf' | 'pptx';
+  presentation_file_pages: number;
+  presentation_file_uploaded_at: string | null;
 }
 
 const ALLOWED_HEADER_ICONS = new Set([
@@ -315,8 +325,15 @@ function sanitizeSettingsPatch(raw: any): Partial<EventSettings> {
     }
   }
   if (src.presentation_current_index !== undefined) {
-    const n = asClampedInt(src.presentation_current_index, 0, 500);
+    const n = asClampedInt(src.presentation_current_index, 0, 5000);
     if (n !== null) patch.presentation_current_index = n;
+  }
+  if (src.presentation_source === 'builtin' || src.presentation_source === 'file') {
+    patch.presentation_source = src.presentation_source;
+  }
+  if (src.presentation_file_pages !== undefined) {
+    const n = asClampedInt(src.presentation_file_pages, 0, 5000);
+    if (n !== null) patch.presentation_file_pages = n;
   }
 
   if (src.competition_status === 'waiting' || src.competition_status === 'running' || src.competition_status === 'finished') {
@@ -493,7 +510,13 @@ const store = {
     presentation_title: 'امنیت سایبری در دستگاه‌های اجرایی',
     presentation_subtitle: 'نشست مدیران، کارشناسان فناوری اطلاعات و حراست — هفته ملی امنیت سایبری ۱۴۰۵',
     presentation_active: 1,
-    presentation_current_index: 0
+    presentation_current_index: 0,
+    presentation_source: 'builtin',
+    presentation_file_url: '',
+    presentation_file_name: '',
+    presentation_file_type: '',
+    presentation_file_pages: 0,
+    presentation_file_uploaded_at: null
   } as EventSettings,
   admin_users: [] as AdminUser[],
   registrants: [] as Registrant[],
@@ -646,14 +669,79 @@ function getSortedActiveSlides(): PresentationSlide[] {
     .sort((a, b) => a.order_index - b.order_index || a.id - b.id);
 }
 
+const PRESENTATION_UPLOAD_DIR = path.join(path.dirname(DB_FILE), 'presentation_uploads');
+const SAFE_PDF_FILENAME_RE = /^[a-f0-9-]{36}\.pdf$/i;
+
+function ensurePresentationUploadDir() {
+  if (!fs.existsSync(PRESENTATION_UPLOAD_DIR)) {
+    fs.mkdirSync(PRESENTATION_UPLOAD_DIR, { recursive: true });
+  }
+}
+
+async function detectLibreOfficeBinary(): Promise<string | null> {
+  for (const bin of ['libreoffice', 'soffice']) {
+    try {
+      await execFileAsync(bin, ['--version'], { timeout: 5000 });
+      return bin;
+    } catch {
+      // try next candidate
+    }
+  }
+  return null;
+}
+
+let cachedLibreOfficeBin: string | null | undefined = undefined;
+async function getLibreOfficeBinary(): Promise<string | null> {
+  if (cachedLibreOfficeBin === undefined) {
+    cachedLibreOfficeBin = await detectLibreOfficeBinary();
+  }
+  return cachedLibreOfficeBin;
+}
+
+function estimatePdfPageCount(buf: Buffer): number {
+  try {
+    const latin = buf.toString('latin1');
+    const matches = latin.match(/\/Type\s*\/Page(?![s\w])/g);
+    if (matches && matches.length > 0) return Math.min(2000, matches.length);
+  } catch {
+    // ignore
+  }
+  return 1;
+}
+
+function sanitizeDisplayFilename(raw: string): string {
+  const base = path.basename(String(raw || '')).replace(/[\u0000-\u001f<>:"/\\|?*]/g, '').trim();
+  return (base || 'presentation.pdf').slice(0, 140);
+}
+
+function deletePresentationDiskFile(fileUrl: string) {
+  if (!fileUrl) return;
+  const basename = path.basename(fileUrl.split('?')[0]);
+  if (!SAFE_PDF_FILENAME_RE.test(basename)) return;
+  const fullPath = path.join(PRESENTATION_UPLOAD_DIR, basename);
+  try {
+    if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
+  } catch {
+    // ignore cleanup error
+  }
+}
+
+function getPresentationTotalCount(): number {
+  if (store.settings.presentation_source === 'file' && store.settings.presentation_file_url) {
+    return Math.max(0, Number(store.settings.presentation_file_pages) || 1);
+  }
+  return getSortedActiveSlides().length;
+}
+
 function clampPresentationIndex(idx: number): number {
-  const active = getSortedActiveSlides();
-  if (active.length === 0) return 0;
-  return Math.max(0, Math.min(active.length - 1, Math.round(idx)));
+  const total = getPresentationTotalCount();
+  if (total === 0) return 0;
+  return Math.max(0, Math.min(total - 1, Math.round(idx)));
 }
 
 function getPublicPresentationPayload() {
   const slides = getSortedActiveSlides();
+  const source = store.settings.presentation_source === 'file' && store.settings.presentation_file_url ? 'file' : 'builtin';
   const current_index = clampPresentationIndex(store.settings.presentation_current_index);
   return {
     slides,
@@ -661,6 +749,12 @@ function getPublicPresentationPayload() {
     active: store.settings.presentation_active,
     title: store.settings.presentation_title,
     subtitle: store.settings.presentation_subtitle,
+    source,
+    file_url: source === 'file' ? store.settings.presentation_file_url : '',
+    file_name: store.settings.presentation_file_name || '',
+    file_type: store.settings.presentation_file_type || '',
+    file_pages: Number(store.settings.presentation_file_pages) || 0,
+    file_uploaded_at: store.settings.presentation_file_uploaded_at || null,
   };
 }
 
@@ -3025,9 +3119,10 @@ app.get('/api/presentation', (_req, res) => {
   res.json(getPublicPresentationPayload());
 });
 
-// Admin endpoint: all slides including hidden drafts
-app.get('/api/admin/presentation/slides', requireAdmin, (_req, res) => {
+// Admin endpoint: all slides including hidden drafts + uploaded file metadata
+app.get('/api/admin/presentation/slides', requireAdmin, async (_req, res) => {
   const slides = [...store.presentation_slides].sort((a, b) => a.order_index - b.order_index || a.id - b.id);
+  const libreOfficeBin = await getLibreOfficeBinary();
   res.json({
     slides,
     current_index: clampPresentationIndex(store.settings.presentation_current_index),
@@ -3036,7 +3131,242 @@ app.get('/api/admin/presentation/slides', requireAdmin, (_req, res) => {
     nav_presentation_label: store.settings.nav_presentation_label,
     title: store.settings.presentation_title,
     subtitle: store.settings.presentation_subtitle,
+    source: store.settings.presentation_source || 'builtin',
+    file_url: store.settings.presentation_file_url || '',
+    file_name: store.settings.presentation_file_name || '',
+    file_type: store.settings.presentation_file_type || '',
+    file_pages: Number(store.settings.presentation_file_pages) || 0,
+    file_uploaded_at: store.settings.presentation_file_uploaded_at || null,
+    pptx_converter_available: Boolean(libreOfficeBin),
   });
+});
+
+// Serve pdfjs-dist static font/cmap/wasm/icc resources locally (offline-safe, zero CDN, zero Git bloat)
+const pdfjsRootDir = path.resolve(__dirname, 'node_modules', 'pdfjs-dist');
+if (fs.existsSync(pdfjsRootDir)) {
+  const pdfjsStaticOpts = {
+    maxAge: '7d',
+    setHeaders: (res: Response, filePath: string) => {
+      if (filePath.endsWith('.wasm')) {
+        res.setHeader('Content-Type', 'application/wasm');
+      }
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+    },
+  };
+  for (const sub of ['cmaps', 'standard_fonts', 'wasm', 'iccs']) {
+    const dir = path.join(pdfjsRootDir, sub);
+    if (fs.existsSync(dir)) {
+      app.use(`/pdfjs/${sub}`, express.static(dir, pdfjsStaticOpts));
+    }
+  }
+}
+
+// Public endpoint: stream active uploaded PDF safely (strict UUID filename, no traversal, nosniff)
+app.get('/api/presentation/file/:filename', (req, res) => {
+  const filename = String(req.params.filename || '');
+  if (!SAFE_PDF_FILENAME_RE.test(filename)) {
+    return res.status(400).json({ error: 'نام فایل نامعتبر است.' });
+  }
+  const activeBasename = path.basename(String(store.settings.presentation_file_url || '').split('?')[0]);
+  if (activeBasename !== filename) {
+    return res.status(404).json({ error: 'فایل یافت نشد.' });
+  }
+  const isAdmin = Boolean(getAdminFromRequest(req));
+  if (store.settings.presentation_active !== 1 && !isAdmin) {
+    return res.status(403).json({ error: 'ارائه در حال حاضر فعال نیست.' });
+  }
+  const fullPath = path.join(PRESENTATION_UPLOAD_DIR, filename);
+  if (!fs.existsSync(fullPath)) {
+    return res.status(404).json({ error: 'فایل ارائه روی سرور یافت نشد.' });
+  }
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', 'inline; filename="presentation.pdf"');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  fs.createReadStream(fullPath).pipe(res);
+});
+
+// Admin endpoint: switch presentation source mode ('builtin' | 'file')
+app.post('/api/admin/presentation/mode', requireAdmin, (req: AuthenticatedRequest, res) => {
+  const source = req.body?.source;
+  if (source !== 'builtin' && source !== 'file') {
+    return res.status(400).json({ error: 'حالت نمایش نامعتبر است.' });
+  }
+  if (source === 'file' && !store.settings.presentation_file_url) {
+    return res.status(400).json({ error: 'ابتدا یک فایل PDF یا پاورپوینت بارگذاری کنید.' });
+  }
+  store.settings.presentation_source = source;
+  store.settings.presentation_current_index = 0;
+  persistStore();
+  addAuditLog('UPDATE_SETTINGS', `تغییر حالت ارائه به ${source === 'file' ? 'فایل آپلودشده' : 'اسلایدهای داخلی'} توسط ${req.admin!.username}`);
+  const payload = getPublicPresentationPayload();
+  io.emit('presentation_updated', payload);
+  res.json({ success: true, ...payload });
+});
+
+// Admin endpoint: upload PDF or PPTX directly (raw binary body, magic-byte check, auto LibreOffice conversion for PPTX)
+app.post(
+  '/api/admin/presentation/upload',
+  requireAdmin,
+  express.raw({
+    type: [
+      'application/pdf',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      'application/octet-stream',
+    ],
+    limit: '60mb',
+  }),
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const buf = req.body;
+      if (!Buffer.isBuffer(buf) || buf.length < 16) {
+        return res.status(400).json({ error: 'فایل ارسال‌شده خالی یا نامعتبر است.' });
+      }
+
+      let decodedName = 'presentation.pdf';
+      try {
+        const rawHeader = String(req.headers['x-file-name'] || '');
+        if (rawHeader) decodedName = decodeURIComponent(rawHeader);
+      } catch {
+        decodedName = String(req.headers['x-file-name'] || 'presentation.pdf');
+      }
+      const displayName = sanitizeDisplayFilename(decodedName);
+      const ext = path.extname(displayName).toLowerCase();
+
+      const isPdfMagic = buf.subarray(0, 5).toString('latin1') === '%PDF-';
+      const isZipMagic = buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04;
+
+      ensurePresentationUploadDir();
+      const fileId = crypto.randomUUID();
+      let finalPdfName = `${fileId}.pdf`;
+      let finalPdfPath = path.join(PRESENTATION_UPLOAD_DIR, finalPdfName);
+      let fileType: 'pdf' | 'pptx' = 'pdf';
+
+      if (ext === '.pdf' || isPdfMagic) {
+        if (!isPdfMagic) {
+          return res.status(400).json({ error: 'ساختار فایل PDF نامعتبر است.' });
+        }
+        fs.writeFileSync(finalPdfPath, buf);
+        fileType = 'pdf';
+      } else if (ext === '.pptx') {
+        if (!isZipMagic) {
+          return res.status(400).json({ error: 'ساختار فایل پاورپوینت (.pptx) نامعتبر است.' });
+        }
+        const libreOfficeBin = await getLibreOfficeBinary();
+        if (!libreOfficeBin) {
+          return res.status(422).json({
+            error:
+              'برای حفظ کامل رنگ‌ها، آیکون‌ها، چیدمان و فونت‌های فارسی پاورپوینت، در Microsoft PowerPoint از مسیر File → Save As → PDF خروجی بگیرید و همان PDF را بارگذاری کنید. برای تبدیل خودکار فایل .pptx روی سرور Ubuntu نیز می‌توانید دستور sudo apt install -y libreoffice fonts-noto-core fonts-dejavu را اجرا کنید.',
+            code: 'LIBREOFFICE_MISSING',
+          });
+        }
+
+        const tempPptxPath = path.join(PRESENTATION_UPLOAD_DIR, `${fileId}.pptx`);
+        const loProfileDir = path.join(os.tmpdir(), `lo-profile-${fileId}`);
+        fs.writeFileSync(tempPptxPath, buf);
+        try {
+          fs.mkdirSync(loProfileDir, { recursive: true });
+          await execFileAsync(
+            libreOfficeBin,
+            [
+              `-env:UserInstallation=file://${loProfileDir}`,
+              '--headless',
+              '--norestore',
+              '--convert-to',
+              'pdf:impress_pdf_Export',
+              '--outdir',
+              PRESENTATION_UPLOAD_DIR,
+              tempPptxPath,
+            ],
+            {
+              timeout: 90000,
+              env: {
+                ...process.env,
+                HOME: loProfileDir,
+                LC_ALL: process.env.LC_ALL || 'C.UTF-8',
+              },
+            }
+          );
+        } catch (convErr) {
+          try { fs.unlinkSync(tempPptxPath); } catch { /* ignore */ }
+          try { if (fs.existsSync(finalPdfPath)) fs.unlinkSync(finalPdfPath); } catch { /* ignore */ }
+          console.error('PPTX conversion failed:', convErr);
+          return res.status(500).json({ error: 'تبدیل فایل پاورپوینت به PDF با خطا مواجه شد. لطفاً در پاورپوینت خروجی PDF بگیرید و همان را آپلود کنید تا تمام رنگ‌ها، فونت‌ها و آیکون‌ها دقیقاً حفظ شوند.' });
+        } finally {
+          try { if (fs.existsSync(tempPptxPath)) fs.unlinkSync(tempPptxPath); } catch { /* ignore */ }
+          try { fs.rmSync(loProfileDir, { recursive: true, force: true }); } catch { /* ignore */ }
+        }
+
+        if (!fs.existsSync(finalPdfPath)) {
+          return res.status(500).json({ error: 'فایل خروجی تبدیل پاورپوینت ایجاد نشد.' });
+        }
+        fileType = 'pptx';
+      } else {
+        return res.status(400).json({ error: 'فقط فایل‌های PDF (.pdf) یا پاورپوینت (.pptx) پشتیبانی می‌شوند.' });
+      }
+
+      const pdfBuffer = fs.readFileSync(finalPdfPath);
+      const estimatedPages = estimatePdfPageCount(pdfBuffer);
+
+      // Remove previous uploaded deck safely
+      if (store.settings.presentation_file_url) {
+        deletePresentationDiskFile(store.settings.presentation_file_url);
+      }
+
+      store.settings.presentation_file_url = `/api/presentation/file/${finalPdfName}`;
+      store.settings.presentation_file_name = displayName;
+      store.settings.presentation_file_type = fileType;
+      store.settings.presentation_file_pages = estimatedPages;
+      store.settings.presentation_file_uploaded_at = nowIso();
+      store.settings.presentation_source = 'file';
+      store.settings.presentation_current_index = 0;
+      persistStore();
+
+      addAuditLog(
+        'UPLOAD_PRESENTATION_FILE',
+        `بارگذاری فایل ارائه (${displayName} - ${estimatedPages} صفحه) توسط ${req.admin!.username}`
+      );
+      const payload = getPublicPresentationPayload();
+      io.emit('presentation_updated', payload);
+      res.status(201).json({ success: true, ...payload });
+    } catch (err: any) {
+      console.error('Upload presentation error:', err);
+      res.status(500).json({ error: err?.message || 'خطا در ذخیره فایل ارائه.' });
+    }
+  }
+);
+
+// Admin endpoint: store exact PDF page count reported by pdf.js on client
+app.post('/api/admin/presentation/file/meta', requireAdmin, (req: AuthenticatedRequest, res) => {
+  const pages = asClampedInt(req.body?.pages, 1, 2000);
+  if (!pages) return res.status(400).json({ error: 'تعداد صفحات نامعتبر است.' });
+  if (store.settings.presentation_file_pages !== pages) {
+    store.settings.presentation_file_pages = pages;
+    store.settings.presentation_current_index = clampPresentationIndex(store.settings.presentation_current_index);
+    persistStore();
+    io.emit('presentation_updated', getPublicPresentationPayload());
+  }
+  res.json({ success: true, file_pages: pages });
+});
+
+// Admin endpoint: delete uploaded presentation file and fall back to built-in slides
+app.delete('/api/admin/presentation/file', requireAdmin, (req: AuthenticatedRequest, res) => {
+  const prevName = store.settings.presentation_file_name || '';
+  if (store.settings.presentation_file_url) {
+    deletePresentationDiskFile(store.settings.presentation_file_url);
+  }
+  store.settings.presentation_file_url = '';
+  store.settings.presentation_file_name = '';
+  store.settings.presentation_file_type = '';
+  store.settings.presentation_file_pages = 0;
+  store.settings.presentation_file_uploaded_at = null;
+  store.settings.presentation_source = 'builtin';
+  store.settings.presentation_current_index = 0;
+  persistStore();
+  addAuditLog('DELETE_PRESENTATION_FILE', `حذف فایل ارائه (${prevName}) توسط ${req.admin!.username}`);
+  const payload = getPublicPresentationPayload();
+  io.emit('presentation_updated', payload);
+  res.json({ success: true, ...payload });
 });
 
 // Admin endpoint: create slide
@@ -3131,10 +3461,13 @@ app.post('/api/admin/presentation/slides/reset-default', requireAdmin, (req: Aut
   res.json({ success: true, slides: store.presentation_slides, current_index: 0 });
 });
 
-// Admin endpoint: authoritative live slide navigation (broadcasts to all ~300 audience members)
+// Admin endpoint: authoritative live slide/page navigation for BOTH built-in & uploaded PDF decks
 app.post('/api/admin/presentation/navigate', requireAdmin, (req: AuthenticatedRequest, res) => {
+  const isFileMode = store.settings.presentation_source === 'file' && Boolean(store.settings.presentation_file_url);
   const activeSlides = getSortedActiveSlides();
-  if (activeSlides.length === 0) {
+  const total = isFileMode ? Math.max(1, Number(store.settings.presentation_file_pages) || 1) : activeSlides.length;
+
+  if (total === 0) {
     return res.status(400).json({ error: 'هیچ اسلاید فعالی برای نمایش وجود ندارد.' });
   }
 
@@ -3143,8 +3476,8 @@ app.post('/api/admin/presentation/navigate', requireAdmin, (req: AuthenticatedRe
   if (direction === 'next') nextIdx += 1;
   else if (direction === 'prev') nextIdx -= 1;
   else if (direction === 'first') nextIdx = 0;
-  else if (direction === 'last') nextIdx = activeSlides.length - 1;
-  else if (req.body?.slide_id !== undefined) {
+  else if (direction === 'last') nextIdx = total - 1;
+  else if (!isFileMode && req.body?.slide_id !== undefined) {
     const targetId = parsePositiveId(String(req.body.slide_id));
     const found = targetId ? activeSlides.findIndex((s) => s.id === targetId) : -1;
     if (found >= 0) nextIdx = found;
@@ -3153,14 +3486,15 @@ app.post('/api/admin/presentation/navigate', requireAdmin, (req: AuthenticatedRe
     if (Number.isFinite(num)) nextIdx = num;
   }
 
-  nextIdx = clampPresentationIndex(nextIdx);
+  nextIdx = Math.max(0, Math.min(total - 1, Math.round(nextIdx)));
   store.settings.presentation_current_index = nextIdx;
   persistStore();
 
   const payload = {
     current_index: nextIdx,
-    total: activeSlides.length,
-    slide_id: activeSlides[nextIdx]?.id ?? null,
+    total,
+    source: isFileMode ? 'file' : 'builtin',
+    slide_id: !isFileMode ? (activeSlides[nextIdx]?.id ?? null) : null,
     updated_at: Date.now(),
   };
   io.emit('presentation_slide_changed', payload);

@@ -7,6 +7,7 @@ import {
   CANVAS_W,
   CANVAS_H,
 } from '../components/PresentationSlideCanvas';
+import { PdfSlideViewer } from '../components/PdfSlideViewer';
 import { SolarIcon } from '../components/SolarIcon';
 
 interface PresentationPageProps {
@@ -21,6 +22,10 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
   navigate,
 }) => {
   const [slides, setSlides] = useState<PresentationSlide[]>([]);
+  const [source, setSource] = useState<'builtin' | 'file'>('builtin');
+  const [fileUrl, setFileUrl] = useState<string>('');
+  const [fileName, setFileName] = useState<string>('');
+  const [filePages, setFilePages] = useState<number>(0);
   const [currentIndex, setCurrentIndex] = useState<number>(0);
   const [direction, setDirection] = useState<number>(1);
   const [isActive, setIsActive] = useState<number>(1);
@@ -28,6 +33,8 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
   const [loading, setLoading] = useState<boolean>(true);
   const [navBusy, setNavBusy] = useState<boolean>(false);
   const [showJumpStrip, setShowJumpStrip] = useState<boolean>(false);
+  const filePagesRef = useRef<number>(0);
+  filePagesRef.current = filePages;
 
   // Fullscreen / landscape / tap-to-toggle overlay controls
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -88,6 +95,10 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
     try {
       const data = await api.getPresentation();
       setSlides(Array.isArray(data.slides) ? data.slides : []);
+      setSource(data.source === 'file' ? 'file' : 'builtin');
+      setFileUrl(typeof data.file_url === 'string' ? data.file_url : '');
+      setFileName(typeof data.file_name === 'string' ? data.file_name : '');
+      setFilePages(typeof data.file_pages === 'number' ? data.file_pages : 0);
       setCurrentIndex(typeof data.current_index === 'number' ? data.current_index : 0);
       setIsActive(typeof data.active === 'number' ? data.active : 1);
       setDeckTitle(data.title || '');
@@ -115,8 +126,16 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
       current_index?: number;
       active?: number;
       title?: string;
+      source?: 'builtin' | 'file';
+      file_url?: string;
+      file_name?: string;
+      file_pages?: number;
     }) => {
       if (Array.isArray(payload?.slides)) setSlides(payload.slides);
+      if (payload?.source === 'file' || payload?.source === 'builtin') setSource(payload.source);
+      if (typeof payload?.file_url === 'string') setFileUrl(payload.file_url);
+      if (typeof payload?.file_name === 'string') setFileName(payload.file_name);
+      if (typeof payload?.file_pages === 'number') setFilePages(payload.file_pages);
       if (typeof payload?.active === 'number') setIsActive(payload.active);
       if (typeof payload?.title === 'string') setDeckTitle(payload.title);
       if (typeof payload?.current_index === 'number') {
@@ -201,22 +220,48 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  // Measure inline stage container when not in immersive mode
+  // Preload all built-in slide images once so mobile transitions never flash blank or pop in late
   useEffect(() => {
-    if (immersiveMode) return;
+    const urls = slides
+      .map((s) => s.image_url)
+      .filter((u): u is string => typeof u === 'string' && u.trim().length > 0);
+    const unique = Array.from(new Set(urls));
+    unique.forEach((url) => {
+      const img = new Image();
+      img.decoding = 'async';
+      img.src = url;
+    });
+  }, [slides]);
+
+  // Measure actual rendered stage container in all non-CSS-rotated modes for pixel-exact scaling
+  useEffect(() => {
+    if (rotatedLandscape) return;
     const el = stageRef.current;
     if (!el) return;
-    const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const { width, height } = entry.contentRect;
-        if (width > 0 && height > 0) {
-          setInlineStageSize({ w: width, h: height });
-        }
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setInlineStageSize((prev) =>
+          Math.abs(prev.w - rect.width) > 0.5 || Math.abs(prev.h - rect.height) > 0.5
+            ? { w: rect.width, h: rect.height }
+            : prev
+        );
       }
-    });
+    };
+    updateSize();
+    const ro = new ResizeObserver(updateSize);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [immersiveMode, loading, slides.length]);
+  }, [rotatedLandscape, immersiveMode, loading, slides.length, source, fileUrl]);
+
+  // Ensure stageRef can never hold stale programmatic scroll offset on any mobile browser
+  useEffect(() => {
+    const el = stageRef.current;
+    if (el) {
+      el.scrollTop = 0;
+      el.scrollLeft = 0;
+    }
+  }, [currentIndex, immersiveMode, rotatedLandscape]);
 
   useEffect(() => {
     if (zoom <= 1.01) {
@@ -224,9 +269,24 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
     }
   }, [zoom]);
 
+  const isFileMode = source === 'file' && Boolean(fileUrl);
+  const totalCount = isFileMode ? Math.max(1, filePages) : slides.length;
+
+  const handlePdfLoaded = useCallback(
+    (numPages: number) => {
+      if (numPages > 0 && numPages !== filePagesRef.current) {
+        setFilePages(numPages);
+        if (isAdminLoggedIn) {
+          api.updatePresentationFileMeta(numPages).catch(() => {});
+        }
+      }
+    },
+    [isAdminLoggedIn]
+  );
+
   const adminNavigate = useCallback(
     async (payload: { index?: number; direction?: 'next' | 'prev' | 'first' | 'last'; slide_id?: number }) => {
-      if (!isAdminLoggedIn || navBusy || slides.length === 0) return;
+      if (!isAdminLoggedIn || navBusy || totalCount === 0) return;
       setNavBusy(true);
       try {
         const res = await api.navigatePresentationSlide(payload);
@@ -242,7 +302,7 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
         setNavBusy(false);
       }
     },
-    [isAdminLoggedIn, navBusy, slides.length]
+    [isAdminLoggedIn, navBusy, totalCount]
   );
 
   // Presenter-only keyboard shortcuts (ArrowLeft advances in RTL, ArrowRight goes back in RTL)
@@ -268,9 +328,9 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isAdminLoggedIn, adminNavigate]);
 
-  // Exact canvas scaling — fills 100% of available height/width cleanly with exact 16:9 ratio!
-  const availableW = rotatedLandscape ? viewport.h : immersiveMode ? viewport.w : inlineStageSize.w;
-  const availableH = rotatedLandscape ? viewport.w : immersiveMode ? viewport.h : inlineStageSize.h;
+  // Exact canvas scaling — always matches real stage dimensions so slide stays dead-center at 16:9!
+  const availableW = rotatedLandscape ? viewport.h : inlineStageSize.w > 0 ? inlineStageSize.w : viewport.w;
+  const availableH = rotatedLandscape ? viewport.w : inlineStageSize.h > 0 ? inlineStageSize.h : viewport.h;
   const fitScale = Math.min(availableW / CANVAS_W, availableH / CANVAS_H);
   const effectiveScale = fitScale * zoom;
 
@@ -453,16 +513,22 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
     );
   }
 
-  const safeIndex = Math.max(0, Math.min(Math.max(0, slides.length - 1), currentIndex));
-  const activeSlide = slides[safeIndex];
+  const safeIndex = Math.max(0, Math.min(Math.max(0, totalCount - 1), currentIndex));
+  const activeSlide = !isFileMode ? slides[safeIndex] : undefined;
+  const displayTitle = isFileMode
+    ? (fileName || deckTitle || settings?.presentation_title || 'فایل ارائه')
+    : (activeSlide?.title || deckTitle || settings?.presentation_title || 'ارائه کلیدی');
+  const displaySubLabel = isFileMode
+    ? (fileName ? `فایل ارائه · ${fileName}` : 'فایل ارائه آپلودشده')
+    : (activeSlide?.chapter || '');
 
-  if (!activeSlide) {
+  if (!isFileMode && !activeSlide) {
     return (
       <div className="flex-grow flex items-center justify-center px-4 py-16">
         <div className="max-w-md w-full rounded-[2rem] bg-white/95 dark:bg-[#111629]/92 border border-slate-200/80 dark:border-white/10 p-10 text-center">
           <SolarIcon name="presentation" className="w-12 h-12 mx-auto mb-4 text-rose-500" />
           <h2 className="text-lg font-bold text-slate-900 dark:text-white mb-2">هنوز اسلایدی ثبت نشده است</h2>
-          <p className="text-sm text-slate-500 dark:text-slate-400">از پنل مدیریت می‌توانید اسلایدها را اضافه کنید.</p>
+          <p className="text-sm text-slate-500 dark:text-slate-400">از پنل مدیریت می‌توانید اسلایدها یا فایل PDF/پاورپوینت را اضافه کنید.</p>
         </div>
       </div>
     );
@@ -479,16 +545,19 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
     >
       {/* Top translucent gradient scrim for effortless legibility */}
       <div
-        className={`absolute inset-x-0 top-0 pt-3 px-3 sm:px-5 pb-10 bg-gradient-to-b from-black/75 via-black/40 to-transparent flex items-center justify-between gap-2 ${
+        className={`absolute inset-x-0 top-0 pt-2.5 px-3 sm:px-5 pb-5 bg-gradient-to-b from-black/75 via-black/38 to-transparent flex items-center justify-between gap-2 ${
           controlsVisible ? 'pointer-events-auto' : 'pointer-events-none'
         }`}
       >
         <div className="flex items-center gap-2 min-w-0 text-white">
-          <span className="text-xs font-bold tabular-nums px-2.5 py-1 rounded-lg bg-white/15 backdrop-blur-md border border-white/15 shrink-0">
-            {safeIndex + 1} / {slides.length}
+          <span
+            dir="ltr"
+            className="text-xs font-bold tabular-nums px-2.5 py-1 rounded-lg bg-white/15 backdrop-blur-md border border-white/15 shrink-0"
+          >
+            {safeIndex + 1} / {totalCount}
           </span>
           <span className="text-xs sm:text-sm font-bold truncate max-w-[46vw] sm:max-w-[420px]">
-            {activeSlide.title}
+            {displayTitle}
           </span>
         </div>
 
@@ -557,7 +626,7 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
       {/* Bottom floating overlay (Admin presenter controls ONLY when logged in) */}
       {isAdminLoggedIn && (
         <div
-          className={`absolute inset-x-0 bottom-0 pt-10 pb-3 px-3 sm:px-5 bg-gradient-to-t from-black/80 via-black/45 to-transparent flex flex-col gap-2 ${
+          className={`absolute inset-x-0 bottom-0 pt-5 pb-2.5 px-3 sm:px-5 bg-gradient-to-t from-black/80 via-black/42 to-transparent flex flex-col gap-2 ${
             controlsVisible ? 'pointer-events-auto' : 'pointer-events-none'
           }`}
         >
@@ -574,7 +643,7 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
               </button>
               <button
                 type="button"
-                disabled={navBusy || safeIndex >= slides.length - 1}
+                disabled={navBusy || safeIndex >= totalCount - 1}
                 onClick={() => adminNavigate({ direction: 'next' })}
                 className="h-10 px-4 rounded-xl bg-gradient-to-l from-[#e14974] to-[#f4824f] text-white text-xs font-bold flex items-center gap-1.5 shadow-lg disabled:opacity-35 cursor-pointer"
               >
@@ -596,25 +665,40 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
               className="h-9 px-3 rounded-xl bg-white/15 hover:bg-white/25 backdrop-blur-md border border-white/15 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               <SolarIcon name="edit" className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">ویرایش اسلایدها</span>
+              <span className="hidden sm:inline">{isFileMode ? 'مدیریت فایل ارائه' : 'ویرایش اسلایدها'}</span>
             </button>
           </div>
           {showJumpStrip && (
             <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
-              {slides.map((sl, idx) => (
-                <button
-                  key={sl.id}
-                  type="button"
-                  onClick={() => adminNavigate({ index: idx })}
-                  className={`shrink-0 px-3 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer whitespace-nowrap ${
-                    idx === safeIndex
-                      ? 'bg-[#e14974] text-white border-[#e14974]'
-                      : 'bg-black/55 text-slate-200 border-white/15'
-                  }`}
-                >
-                  {idx + 1}. {sl.chapter}
-                </button>
-              ))}
+              {isFileMode
+                ? Array.from({ length: totalCount }).map((_, idx) => (
+                    <button
+                      key={`pdf-jump-${idx}`}
+                      type="button"
+                      onClick={() => adminNavigate({ index: idx })}
+                      className={`shrink-0 px-3 py-1.5 rounded-lg text-[11px] font-bold border tabular-nums cursor-pointer whitespace-nowrap ${
+                        idx === safeIndex
+                          ? 'bg-[#e14974] text-white border-[#e14974]'
+                          : 'bg-black/55 text-slate-200 border-white/15'
+                      }`}
+                    >
+                      صفحه {idx + 1}
+                    </button>
+                  ))
+                : slides.map((sl, idx) => (
+                    <button
+                      key={sl.id}
+                      type="button"
+                      onClick={() => adminNavigate({ index: idx })}
+                      className={`shrink-0 px-3 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer whitespace-nowrap ${
+                        idx === safeIndex
+                          ? 'bg-[#e14974] text-white border-[#e14974]'
+                          : 'bg-black/55 text-slate-200 border-white/15'
+                      }`}
+                    >
+                      {idx + 1}. {sl.chapter}
+                    </button>
+                  ))}
             </div>
           )}
         </div>
@@ -641,11 +725,11 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
             </span>
             <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
             <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 tabular-nums whitespace-nowrap">
-              اسلاید {safeIndex + 1} از {slides.length}
+              {isFileMode ? `صفحه ${safeIndex + 1} از ${totalCount}` : `اسلاید ${safeIndex + 1} از ${totalCount}`}
             </span>
             <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
             <span className="text-xs text-slate-500 dark:text-slate-400 truncate max-w-[240px]">
-              {activeSlide.chapter}
+              {displaySubLabel}
             </span>
           </div>
           <button
@@ -672,7 +756,7 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
-          className={`relative overflow-hidden touch-none flex items-center justify-center select-none bg-[#0d1226] ${
+          className={`relative overflow-clip touch-none select-none bg-[#0d1226] ${
             immersiveMode
               ? 'w-full h-full rounded-none border-0 shadow-none'
               : 'w-full aspect-video max-h-[calc(100dvh-160px)] rounded-xl sm:rounded-[1.75rem] border border-slate-200/80 dark:border-white/10 shadow-[0_28px_80px_-28px_rgba(15,23,42,0.3)] dark:shadow-[0_32px_90px_-28px_rgba(0,0,0,0.85)]'
@@ -690,27 +774,50 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
               : undefined
           }
         >
-          {/* Fixed 1920x1080 scaled canvas */}
-          <div
-            style={{
-              width: CANVAS_W,
-              height: CANVAS_H,
-              transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${effectiveScale})`,
-              transformOrigin: 'center center',
-              willChange: 'transform',
-            }}
-            className="shrink-0"
-          >
-            <PresentationSlideCanvas
-              slide={activeSlide}
-              allSlides={slides}
-              slideIndex={safeIndex}
-              direction={direction}
-              isPresenter={isAdminLoggedIn}
-              onJumpToSlide={(idx) => adminNavigate({ index: idx })}
-              eventTitle={settings?.event_title || 'هفته ملی امنیت سایبری ۱۴۰۵'}
-            />
-          </div>
+          {/* Render either uploaded PDF/PPTX slide canvas OR built-in 1920x1080 interactive canvas */}
+          {isFileMode ? (
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+                transformOrigin: 'center center',
+                willChange: zoom > 1.01 ? 'transform' : undefined,
+              }}
+              className="w-full h-full flex items-center justify-center"
+            >
+              <PdfSlideViewer
+                fileUrl={fileUrl}
+                pageIndex={safeIndex}
+                onDocumentLoaded={handlePdfLoaded}
+              />
+            </div>
+          ) : (
+            <div
+              style={{
+                position: 'absolute',
+                left: '50%',
+                top: '50%',
+                width: CANVAS_W,
+                height: CANVAS_H,
+                transform: `translate(-50%, -50%) translate3d(${pan.x}px, ${pan.y}px, 0) scale(${effectiveScale})`,
+                transformOrigin: 'center center',
+                willChange: zoom > 1.01 ? 'transform' : undefined,
+              }}
+            >
+              {activeSlide && (
+                <PresentationSlideCanvas
+                  slide={activeSlide}
+                  allSlides={slides}
+                  slideIndex={safeIndex}
+                  direction={direction}
+                  isPresenter={isAdminLoggedIn}
+                  onJumpToSlide={(idx) => adminNavigate({ index: idx })}
+                  eventTitle={settings?.event_title || 'هفته ملی امنیت سایبری ۱۴۰۵'}
+                />
+              )}
+            </div>
+          )}
 
           {/* Floating shadow overlay controls inside the slide frame (NEVER shifts layout!) */}
           {renderFloatingOverlay()}
@@ -728,9 +835,9 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
       {!immersiveMode && isPortraitMobile && (
         <div className="w-full px-1.5 mt-3 space-y-2.5">
           <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300 px-1">
-            <span className="font-bold truncate">{activeSlide.chapter}</span>
+            <span className="font-bold truncate">{displaySubLabel}</span>
             <span className="tabular-nums font-bold shrink-0">
-              اسلاید {safeIndex + 1} از {slides.length}
+              {isFileMode ? `صفحه ${safeIndex + 1} از ${totalCount}` : `اسلاید ${safeIndex + 1} از ${totalCount}`}
             </span>
           </div>
 

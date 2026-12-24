@@ -60,6 +60,12 @@ export interface EventSettings {
   presentation_subtitle: string;
   presentation_active: number;
   presentation_current_index: number;
+  presentation_source: 'builtin' | 'file';
+  presentation_file_url: string;
+  presentation_file_name: string;
+  presentation_file_type: '' | 'pdf' | 'pptx';
+  presentation_file_pages: number;
+  presentation_file_uploaded_at: string | null;
 }
 
 export interface LiveWinnerCard {

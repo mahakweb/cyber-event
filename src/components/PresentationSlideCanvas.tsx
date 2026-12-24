@@ -121,30 +121,25 @@ export const PresentationSlideCanvas: React.FC<PresentationSlideCanvasProps> = (
   });
   const chapters = Array.from(chapterMap.values()).sort((a, b) => a.index - b.index);
 
+  // Pure compositor-safe opacity + subtle horizontal slide (NO filter:blur or scale — prevents Android Chrome tile slicing!)
   const slideVariants = {
     enter: (dir: number) =>
       prefersReduced
         ? { opacity: 0 }
         : {
             opacity: 0,
-            x: dir >= 0 ? -56 : 56,
-            scale: 0.985,
-            filter: 'blur(6px)',
+            x: dir >= 0 ? -36 : 36,
           },
     center: {
       opacity: 1,
       x: 0,
-      scale: 1,
-      filter: 'blur(0px)',
     },
     exit: (dir: number) =>
       prefersReduced
         ? { opacity: 0 }
         : {
             opacity: 0,
-            x: dir >= 0 ? 56 : -56,
-            scale: 0.99,
-            filter: 'blur(5px)',
+            x: dir >= 0 ? 36 : -36,
           },
   };
 
@@ -163,7 +158,8 @@ export const PresentationSlideCanvas: React.FC<PresentationSlideCanvasProps> = (
           )}
         </div>
         <div
-          className={`flex items-center gap-3 text-[20px] tabular-nums font-semibold ${
+          dir="ltr"
+          className={`flex items-center gap-2 text-[20px] tabular-nums font-semibold ${
             isDark ? 'text-slate-300' : 'text-slate-500'
           }`}
         >
@@ -210,16 +206,16 @@ export const PresentationSlideCanvas: React.FC<PresentationSlideCanvasProps> = (
     if (!slide.quote) return null;
     return (
       <div
-        className={`mt-auto pt-6 shrink-0 flex items-center gap-5 rounded-[22px] px-8 py-5 ${
+        className={`mt-5 shrink-0 flex items-center gap-5 rounded-[22px] px-8 py-4 ${
           isDark
             ? 'bg-white/[0.06] border border-white/12 text-slate-100'
             : 'bg-[#12172b] text-white'
         }`}
       >
-        <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#e14974] to-[#f4824f] flex items-center justify-center shrink-0 text-white">
+        <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#e14974] to-[#f4824f] flex items-center justify-center shrink-0 text-white">
           <SolarIcon name="sparkles" className="w-6 h-6" />
         </div>
-        <p className="text-[24px] font-bold leading-[1.45] flex-1">{slide.quote}</p>
+        <p className="text-[23px] font-bold leading-[1.42] flex-1">{slide.quote}</p>
       </div>
     );
   };
@@ -261,6 +257,8 @@ export const PresentationSlideCanvas: React.FC<PresentationSlideCanvasProps> = (
           src={safeUrl}
           alt={alt}
           referrerPolicy="no-referrer"
+          loading="eager"
+          decoding="async"
           className="w-full h-full object-cover"
           draggable={false}
         />
@@ -296,7 +294,7 @@ export const PresentationSlideCanvas: React.FC<PresentationSlideCanvasProps> = (
             <span className="w-12 h-[3px] rounded-full bg-gradient-to-l from-[#e14974] to-[#f4824f]" />
             <span>{slide.kicker || eventTitle}</span>
           </div>
-          <div className="w-16 h-16 rounded-2xl bg-white/10 border border-white/15 backdrop-blur-md flex items-center justify-center text-rose-300">
+          <div className="w-16 h-16 rounded-2xl bg-white/12 border border-white/20 flex items-center justify-center text-rose-300">
             <SolarIcon name={slide.icon || 'shield'} className="w-9 h-9" />
           </div>
         </div>
@@ -527,38 +525,38 @@ export const PresentationSlideCanvas: React.FC<PresentationSlideCanvasProps> = (
   const renderImagePillars = () => (
     <div className="flex-1 flex flex-col min-h-0">
       {renderSlideHeader()}
-      <div className="grid grid-cols-12 gap-9 flex-1 min-h-0 items-stretch my-2">
+      <div className="grid grid-cols-12 gap-8 flex-1 min-h-0 items-stretch my-1">
         <div className="col-span-6 flex flex-col min-h-0">
           {renderImageFrame(slide.image_url, slide.title, 'flex-1 min-h-0')}
         </div>
-        <div className="col-span-6 flex flex-col justify-center gap-6">
+        <div className="col-span-6 flex flex-col justify-center gap-4 min-h-0">
           {slide.items.slice(0, 4).map((item, idx) => {
             const ac = getAccent(item.accent);
             return (
               <motion.div
                 key={item.id}
-                initial={prefersReduced ? undefined : { opacity: 0, x: -20 }}
-                animate={{ opacity: 1, x: 0 }}
-                transition={{ delay: 0.08 + idx * 0.07, duration: 0.36 }}
-                className={`rounded-[26px] p-7 flex items-center gap-6 border ${
+                initial={prefersReduced ? undefined : { opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: 0.04 + idx * 0.04, duration: 0.28 }}
+                className={`rounded-[24px] px-6 py-5 flex items-center gap-5 border min-h-0 ${
                   isDark
                     ? 'bg-white/[0.06] border-white/12 text-white'
                     : 'bg-white border-slate-200/80 text-[#12172b] shadow-[0_14px_34px_-22px_rgba(18,23,43,0.16)]'
                 }`}
               >
-                <div className={`w-[104px] h-[96px] rounded-[22px] shrink-0 flex flex-col items-center justify-center ${isDark ? ac.darkSoftBg : ac.softBg} ${isDark ? ac.darkText : ac.text}`}>
+                <div className={`w-[92px] h-[82px] rounded-[20px] shrink-0 flex flex-col items-center justify-center ${isDark ? ac.darkSoftBg : ac.softBg} ${isDark ? ac.darkText : ac.text}`}>
                   {item.badge && item.badge.length <= 5 ? (
-                    <span className="text-[30px] font-black tabular-nums leading-none">{item.badge}</span>
+                    <span className="text-[28px] font-black tabular-nums leading-none">{item.badge}</span>
                   ) : (
-                    <SolarIcon name={item.icon || 'shield'} className="w-10 h-10" />
+                    <SolarIcon name={item.icon || 'shield'} className="w-9 h-9" />
                   )}
                   {item.badge && item.badge.length > 5 && (
-                    <span className="text-[14px] font-bold mt-1.5">{item.badge}</span>
+                    <span className="text-[13px] font-bold mt-1">{item.badge}</span>
                   )}
                 </div>
                 <div className="min-w-0">
-                  <h3 className="text-[28px] font-black leading-[1.3] mb-2">{item.title}</h3>
-                  <p className={`text-[21px] leading-[1.55] ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+                  <h3 className="text-[26px] font-black leading-[1.28] mb-1.5">{item.title}</h3>
+                  <p className={`text-[19px] leading-[1.5] ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
                     {item.description}
                   </p>
                 </div>
@@ -935,7 +933,7 @@ export const PresentationSlideCanvas: React.FC<PresentationSlideCanvasProps> = (
               {slide.items.slice(0, 2).map((item) => (
                 <div
                   key={item.id}
-                  className="rounded-[24px] bg-white/[0.08] border border-white/15 backdrop-blur-md p-7"
+                  className="rounded-[24px] bg-white/[0.1] border border-white/15 p-7"
                 >
                   <div className="text-[19px] font-bold text-rose-300 mb-2">{item.badge}</div>
                   <div className="text-[28px] font-black text-white mb-1.5">{item.title}</div>
@@ -986,12 +984,12 @@ export const PresentationSlideCanvas: React.FC<PresentationSlideCanvasProps> = (
   return (
     <div
       dir="rtl"
-      className="relative overflow-hidden select-none font-['Vazirmatn']"
+      className="relative overflow-clip select-none font-['Vazirmatn']"
       style={{ width: CANVAS_W, height: CANVAS_H }}
     >
       {/* Background surface */}
       <div
-        className={`absolute inset-0 transition-colors duration-500 ${
+        className={`absolute inset-0 transition-colors duration-300 ${
           isDark
             ? 'bg-gradient-to-br from-[#0d1226] via-[#131830] to-[#1a1632]'
             : 'bg-gradient-to-br from-[#fdf5f7] via-[#fffaf5] to-[#f1f3ff]'
@@ -1024,17 +1022,12 @@ export const PresentationSlideCanvas: React.FC<PresentationSlideCanvasProps> = (
                       type="button"
                       disabled={!canJump}
                       onClick={() => canJump && onJumpToSlide(ch.firstSlideIndex)}
-                      className={`relative w-full text-start px-4 py-4 rounded-[18px] flex items-center gap-3.5 transition-colors ${
-                        isActive ? 'text-white' : 'text-slate-300/80'
+                      className={`relative w-full text-start px-4 py-4 rounded-[18px] flex items-center gap-3.5 transition-all duration-200 ${
+                        isActive
+                          ? 'text-white bg-gradient-to-l from-[#e14974] via-[#f0606b] to-[#f4824f] shadow-[0_10px_28px_-8px_rgba(240,96,107,0.65)]'
+                          : 'text-slate-300/80 bg-transparent'
                       } ${canJump ? 'cursor-pointer hover:text-white' : 'cursor-default'}`}
                     >
-                      {isActive && (
-                        <motion.div
-                          layoutId="rail-active-pill"
-                          transition={{ type: 'spring', stiffness: 320, damping: 30 }}
-                          className="absolute inset-0 rounded-[18px] bg-gradient-to-l from-[#e14974] via-[#f0606b] to-[#f4824f] shadow-[0_10px_28px_-8px_rgba(240,96,107,0.65)]"
-                        />
-                      )}
                       <span className="relative z-10 w-9 h-9 rounded-xl bg-white/12 flex items-center justify-center shrink-0">
                         <SolarIcon name={ch.icon} className="w-5 h-5" />
                       </span>
@@ -1051,32 +1044,28 @@ export const PresentationSlideCanvas: React.FC<PresentationSlideCanvasProps> = (
                 <span className="font-bold text-white">{Math.round(progressPct)}%</span>
               </div>
               <div className="w-full h-2.5 rounded-full bg-white/10 overflow-hidden">
-                <motion.div
-                  className="h-full rounded-full bg-gradient-to-l from-[#e14974] to-[#f4824f]"
-                  initial={false}
-                  animate={{ width: `${progressPct}%` }}
-                  transition={{ type: 'spring', stiffness: 200, damping: 28 }}
+                <div
+                  className="h-full rounded-full bg-gradient-to-l from-[#e14974] to-[#f4824f] transition-[width] duration-300 ease-out"
+                  style={{ width: `${progressPct}%` }}
                 />
               </div>
             </div>
           </aside>
         )}
 
-        {/* Main 1920-or-1644 content stage with smooth morphing transitions */}
-        <div className="flex-1 h-full relative overflow-hidden">
+        {/* Main 1920-or-1644 content stage with pure compositor-safe slide transitions */}
+        <div className="flex-1 h-full relative overflow-clip">
           {/* Subtle top linear morph bar */}
           {showChapterRail && (
             <div className="absolute top-0 inset-x-0 h-[5px] bg-slate-200/40 dark:bg-white/5 z-20">
-              <motion.div
-                className="h-full bg-gradient-to-l from-[#e14974] via-[#f0606b] to-[#f4824f]"
-                initial={false}
-                animate={{ width: `${progressPct}%` }}
-                transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+              <div
+                className="h-full bg-gradient-to-l from-[#e14974] via-[#f0606b] to-[#f4824f] transition-[width] duration-300 ease-out"
+                style={{ width: `${progressPct}%` }}
               />
             </div>
           )}
 
-          <AnimatePresence mode="wait" custom={direction}>
+          <AnimatePresence initial={false} mode="sync" custom={direction}>
             <motion.div
               key={slide.id}
               custom={direction}
@@ -1084,9 +1073,9 @@ export const PresentationSlideCanvas: React.FC<PresentationSlideCanvasProps> = (
               initial="enter"
               animate="center"
               exit="exit"
-              transition={{ duration: prefersReduced ? 0.15 : 0.44, ease: [0.16, 1, 0.3, 1] }}
-              className={`w-full h-full flex flex-col ${
-                showChapterRail ? 'px-[68px] pt-[56px] pb-[44px]' : ''
+              transition={{ duration: prefersReduced ? 0.12 : 0.28, ease: [0.22, 1, 0.36, 1] }}
+              className={`absolute inset-0 flex flex-col ${
+                showChapterRail ? 'px-[68px] pt-[52px] pb-[40px]' : ''
               }`}
             >
               {renderContentByLayout()}
