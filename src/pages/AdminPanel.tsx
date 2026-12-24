@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { SolarIcon } from '../components/SolarIcon';
 import { ConfirmBottomSheet, ConfirmSheetTone } from '../components/ConfirmBottomSheet';
+import { PresentationAdminTab } from '../components/PresentationAdminTab';
 import { api, socket, setAdminAuthToken } from '../services/api';
 import { EventSettings, Registrant, Question, CompetitionSession, Winner, AuditLog } from '../types';
 import { safeImageUrl } from '../utils/safeUrl';
@@ -21,7 +22,7 @@ interface AdminPanelProps {
   navigate: (route: string) => void;
 }
 
-type AdminTab = 'dashboard' | 'registrants' | 'questions' | 'participants' | 'draw' | 'settings' | 'logs' | 'backup';
+type AdminTab = 'dashboard' | 'registrants' | 'questions' | 'participants' | 'draw' | 'presentation' | 'settings' | 'logs' | 'backup';
 type SettingsSubTab = 'identity' | 'navigation' | 'home' | 'competition' | 'pages' | 'security';
 
 const HEADER_ICON_OPTIONS = [
@@ -45,6 +46,7 @@ const NAV_TABS: { id: AdminTab; label: string; icon: string }[] = [
   { id: 'questions', label: 'سوالات مسابقه', icon: 'file-text' },
   { id: 'participants', label: 'شرکت‌کنندگان', icon: 'trophy' },
   { id: 'draw', label: 'قرعه‌کشی', icon: 'gift' },
+  { id: 'presentation', label: 'ارائه و اسلایدها', icon: 'presentation' },
   { id: 'settings', label: 'تنظیمات سایت', icon: 'settings' },
   { id: 'logs', label: 'لاگ رویدادها', icon: 'clock' },
   { id: 'backup', label: 'پشتیبان‌گیری', icon: 'database' },
@@ -84,6 +86,11 @@ const LOG_ACTION_LABELS: Record<string, string> = {
   EXPORT_BACKUP: 'دریافت بکاپ',
   IMPORT_BACKUP: 'بازیابی بکاپ',
   CLEAR_LOGS: 'پاک‌سازی لاگ‌ها',
+  CREATE_SLIDE: 'ایجاد اسلاید ارائه',
+  UPDATE_SLIDE: 'ویرایش اسلاید ارائه',
+  DELETE_SLIDE: 'حذف اسلاید ارائه',
+  REORDER_SLIDES: 'تغییر ترتیب اسلایدها',
+  RESET_SLIDES: 'بازنشانی اسلایدها',
 };
 
 const SETTINGS_SUBTABS: { id: SettingsSubTab; label: string; icon: string }[] = [
@@ -103,7 +110,7 @@ const labelClass = 'block text-xs sm:text-sm font-medium text-slate-700 dark:tex
 const primaryBtnClass =
   'inline-flex items-center justify-center gap-2 bg-gradient-to-l from-[#e14974] via-[#f0606b] to-[#f4824f] text-white font-bold px-6 py-3 rounded-full shadow-[0_12px_26px_-8px_rgba(240,96,107,0.55)] hover:shadow-[0_16px_34px_-8px_rgba(240,96,107,0.72)] hover:-translate-y-0.5 active:translate-y-0 transition-all text-sm cursor-pointer whitespace-nowrap';
 
-export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdminLoginSuccess, onAdminLogout }) => {
+export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdminLoginSuccess, onAdminLogout, navigate }) => {
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
   const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>('identity');
 
@@ -2416,6 +2423,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                           { toggleKey: 'show_nav_competition' as const, labelKey: 'nav_competition_label' as const, title: 'لینک مسابقه آنلاین' },
                           { toggleKey: 'show_nav_draw' as const, labelKey: 'nav_draw_label' as const, title: 'لینک قرعه‌کشی زنده' },
                           { toggleKey: 'show_nav_ticket' as const, labelKey: 'nav_ticket_label' as const, title: 'لینک پیگیری بلیت' },
+                          { toggleKey: 'show_nav_presentation' as const, labelKey: 'nav_presentation_label' as const, title: 'لینک ارائه کلیدی (پاورپوینت)' },
                         ].map((item) => (
                           <div
                             key={item.toggleKey}
@@ -3104,6 +3112,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                 </div>
               )}
             </div>
+          )}
+
+          {/* Presentation Slides & Live Presenter Tab */}
+          {activeTab === 'presentation' && (
+            <PresentationAdminTab
+              settings={settings}
+              onSettingsChanged={(updated) => setSettings(updated)}
+              navigate={navigate}
+              requestConfirm={(cfg) =>
+                requestConfirm({
+                  title: cfg.title,
+                  description: cfg.message,
+                  confirmLabel: cfg.confirmLabel,
+                  tone: cfg.tone,
+                  icon: cfg.icon,
+                  action: cfg.onConfirm,
+                })
+              }
+            />
           )}
 
           {/* Backup Page (Export & Import) */}

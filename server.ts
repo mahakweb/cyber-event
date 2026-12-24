@@ -7,6 +7,15 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 import crypto from 'crypto';
 import QRCode from 'qrcode';
+import {
+  buildDefaultPresentationSlides,
+  SLIDE_LAYOUT_OPTIONS,
+  SLIDE_ICON_OPTIONS,
+  type PresentationSlide,
+  type PresentationSlideItem,
+  type SlideLayout,
+  type SlideAccent,
+} from './src/data/defaultSlides.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -220,10 +229,16 @@ interface EventSettings {
   show_nav_competition: number;
   show_nav_draw: number;
   show_nav_ticket: number;
+  show_nav_presentation: number;
   nav_home_label: string;
   nav_competition_label: string;
   nav_draw_label: string;
   nav_ticket_label: string;
+  nav_presentation_label: string;
+  presentation_title: string;
+  presentation_subtitle: string;
+  presentation_active: number;
+  presentation_current_index: number;
 }
 
 const ALLOWED_HEADER_ICONS = new Set([
@@ -258,6 +273,9 @@ const STRING_SETTING_LIMITS: Record<string, number> = {
   nav_competition_label: 40,
   nav_draw_label: 40,
   nav_ticket_label: 40,
+  nav_presentation_label: 40,
+  presentation_title: 180,
+  presentation_subtitle: 320,
 };
 
 function sanitizeSettingsPatch(raw: any): Partial<EventSettings> {
@@ -286,15 +304,19 @@ function sanitizeSettingsPatch(raw: any): Partial<EventSettings> {
   }
 
   const flagKeys = [
-    'competition_active', 'draw_active',
+    'competition_active', 'draw_active', 'presentation_active',
     'allow_repeat_winners', 'allow_winners_to_answer',
-    'show_nav_home', 'show_nav_competition', 'show_nav_draw', 'show_nav_ticket'
+    'show_nav_home', 'show_nav_competition', 'show_nav_draw', 'show_nav_ticket', 'show_nav_presentation'
   ] as const;
   for (const fk of flagKeys) {
     if (src[fk] !== undefined) {
       const f = asFlag(src[fk]);
       if (f !== null) patch[fk] = f;
     }
+  }
+  if (src.presentation_current_index !== undefined) {
+    const n = asClampedInt(src.presentation_current_index, 0, 500);
+    if (n !== null) patch.presentation_current_index = n;
   }
 
   if (src.competition_status === 'waiting' || src.competition_status === 'running' || src.competition_status === 'finished') {
@@ -462,10 +484,16 @@ const store = {
     show_nav_competition: 0,
     show_nav_draw: 0,
     show_nav_ticket: 1,
+    show_nav_presentation: 1,
     nav_home_label: 'ثبت‌نام رویداد',
     nav_competition_label: 'مسابقه آنلاین',
     nav_draw_label: 'قرعه‌کشی زنده',
-    nav_ticket_label: 'پیگیری بلیت'
+    nav_ticket_label: 'پیگیری بلیت',
+    nav_presentation_label: 'ارائه کلیدی',
+    presentation_title: 'امنیت سایبری؛ ضرورت راهبردی و مسئولیت مشترک',
+    presentation_subtitle: 'هفته ملی امنیت سایبری ۱۴۰۵ — نشست تخصصی مدیران و کارشناسان فناوری اطلاعات و حراست',
+    presentation_active: 1,
+    presentation_current_index: 0
   } as EventSettings,
   admin_users: [] as AdminUser[],
   registrants: [] as Registrant[],
@@ -473,7 +501,8 @@ const store = {
   competition_sessions: [] as CompetitionSession[],
   competition_answers: [] as CompetitionAnswer[],
   winners: [] as Winner[],
-  audit_logs: [] as AuditLog[]
+  audit_logs: [] as AuditLog[],
+  presentation_slides: [] as PresentationSlide[]
 };
 
 const seq = {
@@ -483,7 +512,8 @@ const seq = {
   competition_sessions: 1,
   competition_answers: 1,
   winners: 1,
-  audit_logs: 1
+  audit_logs: 1,
+  presentation_slides: 1
 };
 
 // In-memory hashed admin sessions (never written raw to disk)
@@ -539,6 +569,99 @@ function recomputeSequences() {
   seq.competition_answers = maxId(store.competition_answers) + 1;
   seq.winners = maxId(store.winners) + 1;
   seq.audit_logs = maxId(store.audit_logs) + 1;
+  seq.presentation_slides = maxId(store.presentation_slides) + 1;
+}
+
+const ALLOWED_SLIDE_LAYOUTS = new Set<SlideLayout>(SLIDE_LAYOUT_OPTIONS.map((o) => o.value));
+const ALLOWED_SLIDE_ICONS = new Set<string>([...SLIDE_ICON_OPTIONS, 'user', 'home', 'ticket', 'phone', 'credit-card', 'printer']);
+const ALLOWED_SLIDE_ACCENTS = new Set<SlideAccent>(['rose', 'indigo', 'amber', 'emerald', 'slate']);
+const ALLOWED_ITEM_GROUPS = new Set(['left', 'right', 'center', 'metric']);
+
+function sanitizeSlideItems(rawItems: unknown): PresentationSlideItem[] {
+  if (!Array.isArray(rawItems)) return [];
+  const out: PresentationSlideItem[] = [];
+  for (let i = 0; i < Math.min(rawItems.length, 16); i++) {
+    const item = sanitizePlainObject<Record<string, any>>(rawItems[i]);
+    const title = typeof item.title === 'string' ? item.title.trim().slice(0, 140) : '';
+    if (!title) continue;
+    const cleaned: PresentationSlideItem = {
+      id: typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 48) : `item_${Date.now()}_${i}`,
+      title,
+    };
+    if (typeof item.badge === 'string' && item.badge.trim()) cleaned.badge = item.badge.trim().slice(0, 40);
+    if (typeof item.description === 'string' && item.description.trim()) cleaned.description = item.description.trim().slice(0, 320);
+    if (typeof item.icon === 'string' && ALLOWED_SLIDE_ICONS.has(item.icon)) cleaned.icon = item.icon;
+    if (typeof item.group === 'string' && ALLOWED_ITEM_GROUPS.has(item.group)) cleaned.group = item.group as PresentationSlideItem['group'];
+    if (typeof item.accent === 'string' && ALLOWED_SLIDE_ACCENTS.has(item.accent as SlideAccent)) cleaned.accent = item.accent as SlideAccent;
+    out.push(cleaned);
+  }
+  return out;
+}
+
+function sanitizeSlideInput(raw: any, existing?: PresentationSlide): Omit<PresentationSlide, 'id'> {
+  const src = sanitizePlainObject<Record<string, any>>(raw);
+  const layoutCandidate = typeof src.layout === 'string' && ALLOWED_SLIDE_LAYOUTS.has(src.layout as SlideLayout)
+    ? (src.layout as SlideLayout)
+    : existing?.layout || 'cards_grid';
+  const themeCandidate = src.theme === 'dark' || src.theme === 'light'
+    ? src.theme
+    : existing?.theme || 'light';
+  const iconCandidate = typeof src.icon === 'string' && ALLOWED_SLIDE_ICONS.has(src.icon)
+    ? src.icon
+    : existing?.icon || 'shield';
+  const imageUrlCandidate = src.image_url !== undefined
+    ? (sanitizeLogoUrl(src.image_url) ?? existing?.image_url ?? '')
+    : (existing?.image_url || '');
+  const chapterIndex = src.chapter_index !== undefined
+    ? (asClampedInt(src.chapter_index, 1, 10) ?? existing?.chapter_index ?? 1)
+    : (existing?.chapter_index ?? 1);
+  const orderIndex = src.order_index !== undefined
+    ? (asClampedInt(src.order_index, 1, 500) ?? existing?.order_index ?? store.presentation_slides.length + 1)
+    : (existing?.order_index ?? store.presentation_slides.length + 1);
+  const activeFlag = src.active !== undefined
+    ? (asFlag(src.active) ?? existing?.active ?? 1)
+    : (existing?.active ?? 1);
+
+  return {
+    order_index: orderIndex,
+    active: activeFlag,
+    chapter: asTrimmedString(src.chapter, 80) ?? existing?.chapter ?? 'فصل اول',
+    chapter_index: chapterIndex,
+    layout: layoutCandidate,
+    theme: themeCandidate,
+    kicker: asTrimmedString(src.kicker, 120) ?? existing?.kicker ?? '',
+    title: asTrimmedString(src.title, 200) ?? existing?.title ?? 'اسلاید جدید',
+    subtitle: asTrimmedString(src.subtitle, 400) ?? existing?.subtitle ?? '',
+    icon: iconCandidate,
+    image_url: imageUrlCandidate,
+    quote: asTrimmedString(src.quote, 360) ?? existing?.quote ?? '',
+    footer_note: asTrimmedString(src.footer_note, 240) ?? existing?.footer_note ?? '',
+    items: src.items !== undefined ? sanitizeSlideItems(src.items) : (existing?.items || []),
+  };
+}
+
+function getSortedActiveSlides(): PresentationSlide[] {
+  return [...store.presentation_slides]
+    .filter((s) => s.active === 1)
+    .sort((a, b) => a.order_index - b.order_index || a.id - b.id);
+}
+
+function clampPresentationIndex(idx: number): number {
+  const active = getSortedActiveSlides();
+  if (active.length === 0) return 0;
+  return Math.max(0, Math.min(active.length - 1, Math.round(idx)));
+}
+
+function getPublicPresentationPayload() {
+  const slides = getSortedActiveSlides();
+  const current_index = clampPresentationIndex(store.settings.presentation_current_index);
+  return {
+    slides,
+    current_index,
+    active: store.settings.presentation_active,
+    title: store.settings.presentation_title,
+    subtitle: store.settings.presentation_subtitle,
+  };
 }
 
 function buildBackupPayload() {
@@ -554,7 +677,8 @@ function buildBackupPayload() {
       competition_sessions: store.competition_sessions,
       competition_answers: store.competition_answers,
       winners: store.winners,
-      audit_logs: store.audit_logs
+      audit_logs: store.audit_logs,
+      presentation_slides: store.presentation_slides
     }
   };
 }
@@ -610,7 +734,8 @@ function applyImportedPayload(raw: any): {
     'competition_sessions',
     'competition_answers',
     'winners',
-    'audit_logs'
+    'audit_logs',
+    'presentation_slides'
   ].some((k) => k in src);
 
   if (!hasRecognizedKey) {
@@ -646,6 +771,13 @@ function applyImportedPayload(raw: any): {
   if (src.competition_answers !== undefined) store.competition_answers = ensureArray(src.competition_answers, 'competition_answers') as CompetitionAnswer[];
   if (src.winners !== undefined) store.winners = ensureArray(src.winners, 'winners') as Winner[];
   if (src.audit_logs !== undefined) store.audit_logs = ensureArray(src.audit_logs, 'audit_logs') as AuditLog[];
+  if (src.presentation_slides !== undefined) {
+    const slidesRaw = ensureArray(src.presentation_slides, 'presentation_slides');
+    store.presentation_slides = slidesRaw.map((sl, idx) => ({
+      id: typeof sl.id === 'number' && Number.isSafeInteger(sl.id) && sl.id > 0 ? sl.id : idx + 1,
+      ...sanitizeSlideInput(sl),
+    }));
+  }
 
   recomputeSequences();
   persistStore();
@@ -783,6 +915,13 @@ if (store.questions.length === 0) {
       active: 1
     });
   }
+}
+
+// Seed default 15-slide keynote presentation if none stored yet
+if (store.presentation_slides.length === 0) {
+  store.presentation_slides = buildDefaultPresentationSlides();
+  seq.presentation_slides = store.presentation_slides.reduce((m, s) => Math.max(m, s.id), 0) + 1;
+  persistStore();
 }
 
 if (!fs.existsSync(DB_FILE)) {
@@ -2857,6 +2996,7 @@ app.post('/api/admin/backup/import', requireAdmin, (req: AuthenticatedRequest, r
     io.emit('draw_status_changed', {
       draw_active: store.settings.draw_active
     });
+    io.emit('presentation_updated', getPublicPresentationPayload());
 
     const refreshedToken = counts.adminsChanged ? createAdminSession(req.admin!.username) : undefined;
 
@@ -2876,6 +3016,155 @@ app.post('/api/admin/backup/import', requireAdmin, (req: AuthenticatedRequest, r
       error: err?.message || 'خطا در بازیابی فایل پشتیبان. لطفاً یک فایل JSON معتبر انتخاب کنید.'
     });
   }
+});
+
+// ======================== Presentation Slides & Live Presenter Sync ========================
+
+// Public endpoint: active slides & authoritative live slide index (no admin mutation controls)
+app.get('/api/presentation', (_req, res) => {
+  res.json(getPublicPresentationPayload());
+});
+
+// Admin endpoint: all slides including hidden drafts
+app.get('/api/admin/presentation/slides', requireAdmin, (_req, res) => {
+  const slides = [...store.presentation_slides].sort((a, b) => a.order_index - b.order_index || a.id - b.id);
+  res.json({
+    slides,
+    current_index: clampPresentationIndex(store.settings.presentation_current_index),
+    active: store.settings.presentation_active,
+    show_nav_presentation: store.settings.show_nav_presentation,
+    nav_presentation_label: store.settings.nav_presentation_label,
+    title: store.settings.presentation_title,
+    subtitle: store.settings.presentation_subtitle,
+  });
+});
+
+// Admin endpoint: create slide
+app.post('/api/admin/presentation/slides', requireAdmin, (req: AuthenticatedRequest, res) => {
+  const sanitized = sanitizeSlideInput(req.body);
+  if (!sanitized.title.trim()) {
+    return res.status(400).json({ error: 'عنوان اسلاید الزامی است.' });
+  }
+  const maxOrder = store.presentation_slides.reduce((m, s) => Math.max(m, s.order_index), 0);
+  const newSlide: PresentationSlide = {
+    id: seq.presentation_slides++,
+    ...sanitized,
+    order_index: req.body?.order_index !== undefined ? sanitized.order_index : maxOrder + 1,
+  };
+  store.presentation_slides.push(newSlide);
+  persistStore();
+  addAuditLog('CREATE_SLIDE', `ایجاد اسلاید جدید: ${newSlide.title} توسط ${req.admin!.username}`);
+  io.emit('presentation_updated', getPublicPresentationPayload());
+  res.status(201).json({ success: true, slide: newSlide });
+});
+
+// Admin endpoint: update slide
+app.put('/api/admin/presentation/slides/:id', requireAdmin, (req: AuthenticatedRequest, res) => {
+  const id = parsePositiveId(req.params.id);
+  if (!id) return res.status(400).json({ error: 'شناسه اسلاید نامعتبر است.' });
+  const idx = store.presentation_slides.findIndex((s) => s.id === id);
+  if (idx === -1) return res.status(404).json({ error: 'اسلاید مورد نظر یافت نشد.' });
+
+  const updated: PresentationSlide = {
+    id,
+    ...sanitizeSlideInput(req.body, store.presentation_slides[idx]),
+  };
+  if (!updated.title.trim()) {
+    return res.status(400).json({ error: 'عنوان اسلاید نمی‌تواند خالی باشد.' });
+  }
+  store.presentation_slides[idx] = updated;
+  store.settings.presentation_current_index = clampPresentationIndex(store.settings.presentation_current_index);
+  persistStore();
+  addAuditLog('UPDATE_SLIDE', `ویرایش اسلاید #${id}: ${updated.title} توسط ${req.admin!.username}`);
+  io.emit('presentation_updated', getPublicPresentationPayload());
+  res.json({ success: true, slide: updated });
+});
+
+// Admin endpoint: reorder slides
+app.post('/api/admin/presentation/slides/reorder', requireAdmin, (req: AuthenticatedRequest, res) => {
+  const orderedIds = parseIdList(req.body?.ordered_ids);
+  if (!orderedIds || orderedIds.length === 0) {
+    return res.status(400).json({ error: 'ترتیب اسلایدها نامعتبر است.' });
+  }
+  const orderMap = new Map<number, number>();
+  orderedIds.forEach((id, i) => orderMap.set(id, i + 1));
+
+  let nextOrder = orderedIds.length + 1;
+  store.presentation_slides.sort((a, b) => a.order_index - b.order_index || a.id - b.id);
+  for (const slide of store.presentation_slides) {
+    slide.order_index = orderMap.has(slide.id) ? orderMap.get(slide.id)! : nextOrder++;
+  }
+  store.presentation_slides.sort((a, b) => a.order_index - b.order_index || a.id - b.id);
+  persistStore();
+  addAuditLog('REORDER_SLIDES', `تغییر ترتیب اسلایدهای ارائه توسط ${req.admin!.username}`);
+  io.emit('presentation_updated', getPublicPresentationPayload());
+  res.json({ success: true, slides: store.presentation_slides });
+});
+
+// Admin endpoint: delete slide
+app.delete('/api/admin/presentation/slides/:id', requireAdmin, (req: AuthenticatedRequest, res) => {
+  const id = parsePositiveId(req.params.id);
+  if (!id) return res.status(400).json({ error: 'شناسه اسلاید نامعتبر است.' });
+  const target = store.presentation_slides.find((s) => s.id === id);
+  if (!target) return res.status(404).json({ error: 'اسلاید مورد نظر یافت نشد.' });
+
+  store.presentation_slides = store.presentation_slides
+    .filter((s) => s.id !== id)
+    .sort((a, b) => a.order_index - b.order_index || a.id - b.id)
+    .map((s, idx) => ({ ...s, order_index: idx + 1 }));
+
+  store.settings.presentation_current_index = clampPresentationIndex(store.settings.presentation_current_index);
+  persistStore();
+  addAuditLog('DELETE_SLIDE', `حذف اسلاید #${id}: ${target.title} توسط ${req.admin!.username}`);
+  io.emit('presentation_updated', getPublicPresentationPayload());
+  res.json({ success: true });
+});
+
+// Admin endpoint: reset deck back to the default 15 keynote slides
+app.post('/api/admin/presentation/slides/reset-default', requireAdmin, (req: AuthenticatedRequest, res) => {
+  store.presentation_slides = buildDefaultPresentationSlides();
+  seq.presentation_slides = store.presentation_slides.reduce((m, s) => Math.max(m, s.id), 0) + 1;
+  store.settings.presentation_current_index = 0;
+  persistStore();
+  addAuditLog('RESET_SLIDES', `بازنشانی اسلایدهای پیش‌فرض سخنرانی توسط ${req.admin!.username}`);
+  io.emit('presentation_updated', getPublicPresentationPayload());
+  res.json({ success: true, slides: store.presentation_slides, current_index: 0 });
+});
+
+// Admin endpoint: authoritative live slide navigation (broadcasts to all ~300 audience members)
+app.post('/api/admin/presentation/navigate', requireAdmin, (req: AuthenticatedRequest, res) => {
+  const activeSlides = getSortedActiveSlides();
+  if (activeSlides.length === 0) {
+    return res.status(400).json({ error: 'هیچ اسلاید فعالی برای نمایش وجود ندارد.' });
+  }
+
+  let nextIdx = clampPresentationIndex(store.settings.presentation_current_index);
+  const direction = req.body?.direction;
+  if (direction === 'next') nextIdx += 1;
+  else if (direction === 'prev') nextIdx -= 1;
+  else if (direction === 'first') nextIdx = 0;
+  else if (direction === 'last') nextIdx = activeSlides.length - 1;
+  else if (req.body?.slide_id !== undefined) {
+    const targetId = parsePositiveId(String(req.body.slide_id));
+    const found = targetId ? activeSlides.findIndex((s) => s.id === targetId) : -1;
+    if (found >= 0) nextIdx = found;
+  } else if (req.body?.index !== undefined) {
+    const num = Number(req.body.index);
+    if (Number.isFinite(num)) nextIdx = num;
+  }
+
+  nextIdx = clampPresentationIndex(nextIdx);
+  store.settings.presentation_current_index = nextIdx;
+  persistStore();
+
+  const payload = {
+    current_index: nextIdx,
+    total: activeSlides.length,
+    slide_id: activeSlides[nextIdx]?.id ?? null,
+    updated_at: Date.now(),
+  };
+  io.emit('presentation_slide_changed', payload);
+  res.json({ success: true, ...payload });
 });
 
 // Vite Middleware Integration for Development / Production

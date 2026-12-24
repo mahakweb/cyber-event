@@ -267,6 +267,182 @@ export const SolarIcon: React.FC<SolarIconProps> = ({ name, className = 'w-5 h-5
           <path d="M12 15V4M12 4L8 8M12 4L16 8" />
         </svg>
       );
+    case 'chevron-left':
+      return (
+        <svg {...baseProps}>
+          <path d="M15 6L9 12L15 18" />
+        </svg>
+      );
+    case 'chevron-right':
+      return (
+        <svg {...baseProps}>
+          <path d="M9 6L15 12L9 18" />
+        </svg>
+      );
+    case 'arrow-up':
+      return (
+        <svg {...baseProps}>
+          <path d="M12 19V5M12 5L6 11M12 5L18 11" />
+        </svg>
+      );
+    case 'arrow-down':
+      return (
+        <svg {...baseProps}>
+          <path d="M12 5V19M12 19L6 13M12 19L18 13" />
+        </svg>
+      );
+    case 'presentation':
+      return (
+        <svg {...baseProps}>
+          <rect x="3" y="4" width="18" height="12" rx="2" />
+          <path d="M12 16V20M8 20H16M8 12L11 9L13.5 11.5L16.5 8" />
+        </svg>
+      );
+    case 'layers':
+      return (
+        <svg {...baseProps}>
+          <path d="M12 3L3 8L12 13L21 8L12 3Z" />
+          <path d="M3 13L12 18L21 13" />
+          <path d="M3 17.5L12 22L21 17.5" />
+        </svg>
+      );
+    case 'lock':
+      return (
+        <svg {...baseProps}>
+          <rect x="5" y="11" width="14" height="10" rx="2" />
+          <path d="M8 11V8C8 5.79086 9.79086 4 12 4C14.2091 4 16 5.79086 16 8V11" />
+          <circle cx="12" cy="16" r="1" />
+        </svg>
+      );
+    case 'refresh':
+      return (
+        <svg {...baseProps}>
+          <path d="M4 12A8 8 0 0 1 18.5 7.5L20 9" />
+          <path d="M20 4V9H15" />
+          <path d="M20 12A8 8 0 0 1 5.5 16.5L4 15" />
+          <path d="M4 20V15H9" />
+        </svg>
+      );
+    case 'eye':
+      return (
+        <svg {...baseProps}>
+          <path d="M2 12C4.5 7.5 8 5.5 12 5.5C16 5.5 19.5 7.5 22 12C19.5 16.5 16 18.5 12 18.5C8 18.5 4.5 16.5 2 12Z" />
+          <circle cx="12" cy="12" r="3" />
+        </svg>
+      );
+    case 'eye-off':
+      return (
+        <svg {...baseProps}>
+          <path d="M3 3L21 21" />
+          <path d="M10.5 10.6C10.18 10.97 10 11.46 10 12C10 13.1 10.9 14 12 14C12.54 14 13.03 13.82 13.4 13.5" />
+          <path d="M9.9 5.7C10.58 5.57 11.28 5.5 12 5.5C16 5.5 19.5 7.5 22 12C21.2 13.45 20.2 14.7 19.1 15.65" />
+          <path d="M6.4 6.9C4.7 8.1 3.2 9.8 2 12C4.5 16.5 8 18.5 12 18.5C13.6 18.5 15.1 18.1 16.5 17.4" />
+        </svg>
+      );
+    case 'compass':
+      return (
+        <svg {...baseProps}>
+          <circle cx="12" cy="12" r="9" />
+          <path d="M16 8L14 14L8 16L10 10L16 8Z" />
+        </svg>
+      );
+    case 'target':
+      return (
+        <svg {...baseProps}>
+          <circle cx="12" cy="12" r="9" />
+          <circle cx="12" cy="12" r="5" />
+          <circle cx="12" cy="12" r="1.5" />
+        </svg>
+      );
+    case 'activity':
+      return (
+        <svg {...baseProps}>
+          <path d="M3 12H7L10 5L14 19L17 12H21" />
+        </svg>
+      );
+    case 'book-open':
+      return (
+        <svg {...baseProps}>
+          <path d="M12 6C10.2 4.7 7.8 4 5 4H3V18H5C7.8 18 10.2 18.7 12 20C13.8 18.7 16.2 18 19 18H21V4H19C16.2 4 13.8 4.7 12 6Z" />
+          <path d="M12 6V20" />
+        </svg>
+      );
+    case 'cpu':
+      return (
+        <svg {...baseProps}>
+          <rect x="6" y="6" width="12" height="12" rx="2" />
+          <rect x="9.5" y="9.5" width="5" height="5" rx="0.5" />
+          <path d="M9 3V6M15 3V6M9 18V21M15 18V21M3 9H6M3 15H6M18 9H21M18 15H21" />
+        </svg>
+      );
+    case 'network':
+      return (
+        <svg {...baseProps}>
+          <circle cx="12" cy="5" r="2.5" />
+          <circle cx="5" cy="19" r="2.5" />
+          <circle cx="19" cy="19" r="2.5" />
+          <path d="M12 7.5V12M12 12L6.8 17.2M12 12L17.2 17.2" />
+        </svg>
+      );
+    case 'list':
+      return (
+        <svg {...baseProps}>
+          <path d="M9 6H20M9 12H20M9 18H20" />
+          <circle cx="5" cy="6" r="1" />
+          <circle cx="5" cy="12" r="1" />
+          <circle cx="5" cy="18" r="1" />
+        </svg>
+      );
+    case 'zoom-in':
+      return (
+        <svg {...baseProps}>
+          <circle cx="11" cy="11" r="7" />
+          <path d="M21 21L16.5 16.5M11 8V14M8 11H14" />
+        </svg>
+      );
+    case 'zoom-out':
+      return (
+        <svg {...baseProps}>
+          <circle cx="11" cy="11" r="7" />
+          <path d="M21 21L16.5 16.5M8 11H14" />
+        </svg>
+      );
+    case 'rotate-phone':
+      return (
+        <svg {...baseProps}>
+          <rect x="3" y="8" width="12" height="8" rx="1.5" />
+          <path d="M16 4C19 4.8 21 7.6 21 11" />
+          <path d="M18.5 10L21 11.5L22 8.8" />
+          <path d="M6 19.5H12" />
+        </svg>
+      );
+    case 'maximize':
+      return (
+        <svg {...baseProps}>
+          <path d="M8 3H5C3.9 3 3 3.9 3 5V8M16 3H19C20.1 3 21 3.9 21 5V8M21 16V19C21 20.1 20.1 21 19 21H16M3 16V19C3 20.1 3.9 21 5 21H8" />
+        </svg>
+      );
+    case 'minimize':
+      return (
+        <svg {...baseProps}>
+          <path d="M8 3V6C8 7.1 7.1 8 6 8H3M16 3V6C16 7.1 16.9 8 18 8H21M21 16H18C16.9 16 16 16.9 16 18V21M3 16H6C7.1 16 8 16.9 8 18V21" />
+        </svg>
+      );
+    case 'copy':
+      return (
+        <svg {...baseProps}>
+          <rect x="9" y="9" width="11" height="11" rx="2" />
+          <path d="M5 15H4C2.9 15 2 14.1 2 13V4C2 2.9 2.9 2 4 2H13C14.1 2 15 2.9 15 4V5" />
+        </svg>
+      );
+    case 'external-link':
+      return (
+        <svg {...baseProps}>
+          <path d="M14 4H20V10" />
+          <path d="M10 14L20 4" />
+          <path d="M20 14V19C20 20.1 19.1 21 18 21H5C3.9 21 3 20.1 3 19V6C3 4.9 3.9 4 5 4H10" />
+        </svg>
+      );
     default:
       return null;
   }

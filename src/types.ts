@@ -50,10 +50,16 @@ export interface EventSettings {
   show_nav_competition: number;
   show_nav_draw: number;
   show_nav_ticket: number;
+  show_nav_presentation: number;
   nav_home_label: string;
   nav_competition_label: string;
   nav_draw_label: string;
   nav_ticket_label: string;
+  nav_presentation_label: string;
+  presentation_title: string;
+  presentation_subtitle: string;
+  presentation_active: number;
+  presentation_current_index: number;
 }
 
 export interface LiveWinnerCard {

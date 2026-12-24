@@ -4,6 +4,7 @@ import { HomeRegister } from './pages/HomeRegister';
 import { TicketView } from './pages/TicketView';
 import { CompetitionPage } from './pages/CompetitionPage';
 import { DrawPage } from './pages/DrawPage';
+import { PresentationPage } from './pages/PresentationPage';
 import { AdminPanel } from './pages/AdminPanel';
 import { api, socket, setAdminAuthToken, setAdminUnauthorizedHandler } from './services/api';
 import { EventSettings } from './types';
@@ -14,6 +15,7 @@ function parsePublicRouteFromPath(pathname: string): { route: string; param: str
   if (clean === '/' || clean === '/home') return { route: 'home', param: null, isUnknown: false };
   if (clean === '/competition') return { route: 'competition', param: null, isUnknown: false };
   if (clean === '/draw') return { route: 'draw', param: null, isUnknown: false };
+  if (clean === '/presentation') return { route: 'presentation', param: null, isUnknown: false };
   if (clean === '/ticket-search') return { route: 'ticket-search', param: null, isUnknown: false };
   if (clean.startsWith('/ticket/')) {
     const tokenPart = clean.slice('/ticket/'.length).split('/')[0];
@@ -249,6 +251,14 @@ export default function App() {
 
             {currentRoute === 'draw' && (
               <DrawPage navigate={navigate} isAdminLoggedIn={isAdminLoggedIn} />
+            )}
+
+            {currentRoute === 'presentation' && (
+              <PresentationPage
+                settings={settings}
+                isAdminLoggedIn={isAdminLoggedIn}
+                navigate={navigate}
+              />
             )}
 
             {currentRoute === 'admin' && (

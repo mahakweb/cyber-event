@@ -254,5 +254,51 @@ export const api = {
   bulkDeleteWinners: async (payload: { ids?: number[]; all?: boolean }) => {
     const res = await axios.post('/api/admin/draw/winners/bulk-delete', payload);
     return res.data as { success: boolean; deleted: number };
+  },
+  getPresentation: async () => {
+    const res = await axios.get('/api/presentation');
+    return res.data as {
+      slides: any[];
+      current_index: number;
+      active: number;
+      title: string;
+      subtitle: string;
+    };
+  },
+  getAdminPresentationSlides: async () => {
+    const res = await axios.get('/api/admin/presentation/slides');
+    return res.data as {
+      slides: any[];
+      current_index: number;
+      active: number;
+      show_nav_presentation: number;
+      nav_presentation_label: string;
+      title: string;
+      subtitle: string;
+    };
+  },
+  createPresentationSlide: async (payload: any) => {
+    const res = await axios.post('/api/admin/presentation/slides', payload);
+    return res.data as { success: boolean; slide: any };
+  },
+  updatePresentationSlide: async (id: number, payload: any) => {
+    const res = await axios.put(`/api/admin/presentation/slides/${id}`, payload);
+    return res.data as { success: boolean; slide: any };
+  },
+  deletePresentationSlide: async (id: number) => {
+    const res = await axios.delete(`/api/admin/presentation/slides/${id}`);
+    return res.data as { success: boolean };
+  },
+  reorderPresentationSlides: async (ordered_ids: number[]) => {
+    const res = await axios.post('/api/admin/presentation/slides/reorder', { ordered_ids });
+    return res.data as { success: boolean; slides: any[] };
+  },
+  resetDefaultPresentationSlides: async () => {
+    const res = await axios.post('/api/admin/presentation/slides/reset-default');
+    return res.data as { success: boolean; slides: any[]; current_index: number };
+  },
+  navigatePresentationSlide: async (payload: { index?: number; direction?: 'next' | 'prev' | 'first' | 'last'; slide_id?: number }) => {
+    const res = await axios.post('/api/admin/presentation/navigate', payload);
+    return res.data as { success: boolean; current_index: number; total: number; slide_id: number | null; updated_at: number };
   }
 };

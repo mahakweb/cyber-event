@@ -17,9 +17,10 @@ export const Navbar: React.FC<NavbarProps> = ({ currentRoute, navigate, settings
   const showCompetition = settings ? settings.show_nav_competition === 1 : false;
   const showDraw = settings ? settings.show_nav_draw === 1 : false;
   const showTicket = settings ? settings.show_nav_ticket === 1 : true;
+  const showPresentation = settings ? settings.show_nav_presentation === 1 : true;
 
   // Hide the entire header if no navigation links are enabled by the admin
-  if (!settings || (!showHome && !showCompetition && !showDraw && !showTicket)) {
+  if (!settings || (!showHome && !showCompetition && !showDraw && !showTicket && !showPresentation)) {
     return null;
   }
 
@@ -69,6 +70,13 @@ export const Navbar: React.FC<NavbarProps> = ({ currentRoute, navigate, settings
       label: settings.nav_draw_label?.trim() || 'قرعه‌کشی زنده',
       active: currentRoute === 'draw',
       onClick: () => navigate('draw'),
+      isLive: false,
+    },
+    showPresentation && {
+      key: 'presentation',
+      label: settings.nav_presentation_label?.trim() || 'ارائه کلیدی',
+      active: currentRoute === 'presentation',
+      onClick: () => navigate('presentation'),
       isLive: false,
     },
     showTicket && {
