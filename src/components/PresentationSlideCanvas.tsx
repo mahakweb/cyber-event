@@ -444,7 +444,7 @@ export const PresentationSlideCanvas: React.FC<PresentationSlideCanvasProps> = (
     const rightItems = slide.items.filter((i) => i.group === 'right');
     const leftItems = slide.items.filter((i) => i.group !== 'right');
     const rightLabel = rightItems[0]?.badge || 'رویکرد سنتی';
-    const leftLabel = leftItems[0]?.badge || 'رویکرد راهبردی';
+    const leftLabel = leftItems[0]?.badge || 'نگاه درست امروز';
     const hasImage = Boolean(safeImageUrl(slide.image_url));
 
     return (
@@ -809,7 +809,7 @@ export const PresentationSlideCanvas: React.FC<PresentationSlideCanvasProps> = (
           <div className="absolute left-1/2 top-[51%] -translate-x-1/2 -translate-y-1/2 w-[236px] h-[236px] rounded-full bg-gradient-to-br from-[#12172b] via-[#262f5a] to-[#e14974] text-white flex flex-col items-center justify-center text-center p-6 shadow-[0_24px_60px_-16px_rgba(225,73,116,0.5)] ring-8 ring-white/90 dark:ring-white/10">
             <SolarIcon name={slide.icon || 'shield'} className="w-12 h-12 mb-2 text-rose-200" />
             <div className="text-[24px] font-black leading-[1.3]">توسعه امن</div>
-            <div className="text-[16px] text-rose-100 mt-1">مسئولیت یکپارچه</div>
+            <div className="text-[16px] text-rose-100 mt-1">همه بخش‌ها کنار هم</div>
           </div>
 
           {/* Spoke cards */}
@@ -885,7 +885,7 @@ export const PresentationSlideCanvas: React.FC<PresentationSlideCanvasProps> = (
               : 'bg-[#12172b] border-[#e14974] text-white shadow-[0_24px_60px_-28px_rgba(18,23,43,0.45)]'
           }`}
         >
-          <div className="text-[20px] font-bold text-rose-300 mb-4">پرسش راهبردی برای بازگشت به سازمان</div>
+          <div className="text-[20px] font-bold text-rose-300 mb-4">یک سوال مهم هنگام بازگشت به سازمان</div>
           <p className="text-[40px] leading-[1.45] font-black [text-wrap:balance] max-w-[1200px] mx-auto">
             «{slide.quote}»
           </p>
@@ -1009,7 +1009,7 @@ export const PresentationSlideCanvas: React.FC<PresentationSlideCanvasProps> = (
                 </div>
                 <div className="min-w-0">
                   <div className="text-[18px] font-black text-white leading-tight truncate">امنیت سایبری</div>
-                  <div className="text-[14px] text-rose-200/90 mt-0.5 truncate">نشست تخصصی ۱۴۰۵</div>
+                  <div className="text-[14px] text-rose-200/90 mt-0.5 truncate">هفته ملی امنیت سایبری</div>
                 </div>
               </div>
 

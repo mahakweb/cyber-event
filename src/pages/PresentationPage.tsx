@@ -29,28 +29,60 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
   const [navBusy, setNavBusy] = useState<boolean>(false);
   const [showJumpStrip, setShowJumpStrip] = useState<boolean>(false);
 
-  // Stage measurement, zoom, pan, fullscreen & mobile landscape rotation
+  // Fullscreen / landscape / tap-to-toggle overlay controls
   const wrapperRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
-  const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 1280, h: 720 });
+  const [viewport, setViewport] = useState<{ w: number; h: number }>({
+    w: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    h: typeof window !== 'undefined' ? window.innerHeight : 720,
+  });
+  const [inlineStageSize, setInlineStageSize] = useState<{ w: number; h: number }>({ w: 1280, h: 720 });
   const [zoom, setZoom] = useState<number>(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [rotatedLandscape, setRotatedLandscape] = useState<boolean>(false);
   const [isPortraitMobile, setIsPortraitMobile] = useState<boolean>(false);
+  const [isLandscapeMobile, setIsLandscapeMobile] = useState<boolean>(false);
   const [dismissRotateHint, setDismissRotateHint] = useState<boolean>(false);
-  const [rotateFeedback, setRotateFeedback] = useState<string>('');
+  const [controlsVisible, setControlsVisible] = useState<boolean>(false);
+  const [showTapHint, setShowTapHint] = useState<boolean>(false);
 
-  // Pointer & pinch zoom tracking
-  const dragRef = useRef<{ active: boolean; startX: number; startY: number; origX: number; origY: number }>({
+  // Pointer drag, pinch zoom, and tap detection
+  const dragRef = useRef<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    moved: boolean;
+  }>({
     active: false,
     startX: 0,
     startY: 0,
     origX: 0,
     origY: 0,
+    moved: false,
   });
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchStartRef = useRef<{ dist: number; zoom: number } | null>(null);
+  const tapHintTimerRef = useRef<number | null>(null);
+
+  // Full immersive edge-to-edge mode whenever user enters fullscreen, rotates mobile physically to landscape, or uses forced rotated landscape
+  const immersiveMode = isFullscreen || rotatedLandscape || isLandscapeMobile;
+
+  const flashTapHint = useCallback(() => {
+    setShowTapHint(true);
+    if (tapHintTimerRef.current) window.clearTimeout(tapHintTimerRef.current);
+    tapHintTimerRef.current = window.setTimeout(() => {
+      setShowTapHint(false);
+    }, 2400);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (tapHintTimerRef.current) window.clearTimeout(tapHintTimerRef.current);
+    };
+  }, []);
 
   const loadPresentation = useCallback(async () => {
     try {
@@ -106,23 +138,52 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
     };
   }, [loadPresentation]);
 
-  // Monitor viewport orientation for mobile landscape prompt
+  // Monitor viewport dimensions & orientation accurately (including dynamic mobile address bar via visualViewport)
   useEffect(() => {
-    const checkViewport = () => {
-      const portrait = window.innerHeight > window.innerWidth && window.innerWidth < 900;
+    const updateViewport = () => {
+      const w = window.visualViewport?.width || window.innerWidth;
+      const h = window.visualViewport?.height || window.innerHeight;
+      setViewport({ w, h });
+      const portrait = h > w && w < 900;
+      // Short landscape viewport = phone rotated horizontally
+      const landscapePhone = w > h && h <= 560 && w <= 1100;
       setIsPortraitMobile(portrait);
+      setIsLandscapeMobile(landscapePhone);
       if (!portrait && rotatedLandscape) {
         setRotatedLandscape(false);
       }
     };
-    checkViewport();
-    window.addEventListener('resize', checkViewport);
-    window.addEventListener('orientationchange', checkViewport);
+    updateViewport();
+    window.addEventListener('resize', updateViewport);
+    window.addEventListener('orientationchange', updateViewport);
+    window.visualViewport?.addEventListener('resize', updateViewport);
     return () => {
-      window.removeEventListener('resize', checkViewport);
-      window.removeEventListener('orientationchange', checkViewport);
+      window.removeEventListener('resize', updateViewport);
+      window.removeEventListener('orientationchange', updateViewport);
+      window.visualViewport?.removeEventListener('resize', updateViewport);
     };
   }, [rotatedLandscape]);
+
+  // Briefly show tap hint when entering immersive mode and hide overlay controls by default
+  useEffect(() => {
+    if (immersiveMode) {
+      setControlsVisible(false);
+      setShowJumpStrip(false);
+      flashTapHint();
+    } else {
+      setShowTapHint(false);
+    }
+  }, [immersiveMode, flashTapHint]);
+
+  // Lock body scroll in immersive mode so mobile bounce/scroll cannot shrink or shift the slide
+  useEffect(() => {
+    if (!immersiveMode) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [immersiveMode]);
 
   // Track native fullscreen changes
   useEffect(() => {
@@ -140,32 +201,23 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  // Measure available stage size precisely
+  // Measure inline stage container when not in immersive mode
   useEffect(() => {
-    if (rotatedLandscape) {
-      const updateRotatedSize = () => {
-        setStageSize({ w: window.innerHeight, h: window.innerWidth });
-      };
-      updateRotatedSize();
-      window.addEventListener('resize', updateRotatedSize);
-      return () => window.removeEventListener('resize', updateRotatedSize);
-    }
-
+    if (immersiveMode) return;
     const el = stageRef.current;
     if (!el) return;
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const { width, height } = entry.contentRect;
         if (width > 0 && height > 0) {
-          setStageSize({ w: width, h: height });
+          setInlineStageSize({ w: width, h: height });
         }
       }
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [rotatedLandscape, loading, slides.length]);
+  }, [immersiveMode, loading, slides.length]);
 
-  // Reset pan when zoom returns to 1
   useEffect(() => {
     if (zoom <= 1.01) {
       setPan({ x: 0, y: 0 });
@@ -216,8 +268,10 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isAdminLoggedIn, adminNavigate]);
 
-  // Fit 1920x1080 canvas identically inside ANY container size
-  const fitScale = Math.min(stageSize.w / CANVAS_W, stageSize.h / CANVAS_H);
+  // Exact canvas scaling — fills 100% of available height/width cleanly with exact 16:9 ratio!
+  const availableW = rotatedLandscape ? viewport.h : immersiveMode ? viewport.w : inlineStageSize.w;
+  const availableH = rotatedLandscape ? viewport.w : immersiveMode ? viewport.h : inlineStageSize.h;
+  const fitScale = Math.min(availableW / CANVAS_W, availableH / CANVAS_H);
   const effectiveScale = fitScale * zoom;
 
   const handleZoomIn = () => setZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))));
@@ -241,14 +295,15 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
         await el.requestFullscreen();
       }
     } catch {
-      // Fallback: ignore if browser disallows fullscreen
+      // ignore if browser disallows fullscreen
     }
   };
 
   const handleRotateLandscape = async () => {
     if (rotatedLandscape) {
       setRotatedLandscape(false);
-      setRotateFeedback('');
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
       if (document.fullscreenElement) {
         try {
           await document.exitFullscreen();
@@ -259,7 +314,6 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
       return;
     }
 
-    // First try native fullscreen + orientation lock (works on Android Chrome / Edge)
     const el = wrapperRef.current;
     let lockedNative = false;
     try {
@@ -275,7 +329,6 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
     }
 
     if (!lockedNative) {
-      // Smooth CSS 90° rotated fullscreen mode for iOS Safari & browsers without orientation lock
       if (document.fullscreenElement) {
         try {
           await document.exitFullscreen();
@@ -286,29 +339,45 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
       setZoom(1);
       setPan({ x: 0, y: 0 });
       setRotatedLandscape(true);
-      setRotateFeedback('نمایش افقی فعال شد');
-      setTimeout(() => setRotateFeedback(''), 2200);
     }
   };
 
-  // Pointer drag & two-finger pinch zoom handlers
+  const handleExitImmersive = async () => {
+    setControlsVisible(false);
+    setShowJumpStrip(false);
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+    if (rotatedLandscape) {
+      setRotatedLandscape(false);
+    }
+    if (document.fullscreenElement) {
+      try {
+        await document.exitFullscreen();
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  // Pointer drag, pinch zoom, AND clean tap-to-toggle detection
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement)?.closest('button')) return;
+    if ((e.target as HTMLElement)?.closest('[data-controls-overlay="true"], button, a')) return;
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointersRef.current.size === 2) {
       const pts = Array.from(pointersRef.current.values()) as { x: number; y: number }[];
       const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
       pinchStartRef.current = { dist, zoom };
       dragRef.current.active = false;
-    } else if (pointersRef.current.size === 1 && zoom > 1.01) {
+      dragRef.current.moved = true;
+    } else if (pointersRef.current.size === 1) {
       dragRef.current = {
         active: true,
         startX: e.clientX,
         startY: e.clientY,
         origX: pan.x,
         origY: pan.y,
+        moved: false,
       };
-      (e.currentTarget as HTMLDivElement).setPointerCapture?.(e.pointerId);
     }
   };
 
@@ -322,29 +391,41 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
       const ratio = dist / Math.max(10, pinchStartRef.current.dist);
       const nextZoom = Math.max(1, Math.min(3, pinchStartRef.current.zoom * ratio));
       setZoom(Number(nextZoom.toFixed(2)));
-    } else if (dragRef.current.active && zoom > 1.01) {
+      dragRef.current.moved = true;
+    } else if (dragRef.current.active) {
       const dx = e.clientX - dragRef.current.startX;
       const dy = e.clientY - dragRef.current.startY;
-      // Rotate drag axes smoothly when in 90-degree CSS rotated landscape view
-      if (rotatedLandscape) {
-        setPan({ x: dragRef.current.origX + dy, y: dragRef.current.origY - dx });
-      } else {
-        setPan({ x: dragRef.current.origX + dx, y: dragRef.current.origY + dy });
+      if (Math.hypot(dx, dy) > 6) {
+        dragRef.current.moved = true;
+      }
+      if (zoom > 1.01) {
+        if (rotatedLandscape) {
+          setPan({ x: dragRef.current.origX + dy, y: dragRef.current.origY - dx });
+        } else {
+          setPan({ x: dragRef.current.origX + dx, y: dragRef.current.origY + dy });
+        }
       }
     }
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const wasSingleTap =
+      pointersRef.current.size === 1 && dragRef.current.active && !dragRef.current.moved;
     pointersRef.current.delete(e.pointerId);
     if (pointersRef.current.size < 2) pinchStartRef.current = null;
     dragRef.current.active = false;
+
+    if (wasSingleTap) {
+      setShowTapHint(false);
+      setControlsVisible((v) => !v);
+    }
   };
 
   if (loading) {
     return (
       <div className="flex-grow flex flex-col items-center justify-center py-24 gap-4">
         <div className="w-10 h-10 rounded-full border-2 border-rose-500/25 border-t-rose-500 animate-spin" />
-        <p className="text-sm font-medium text-slate-600 dark:text-slate-300">در حال بارگذاری اسلایدهای ارائه...</p>
+        <p className="text-sm font-medium text-slate-600 dark:text-slate-300">در حال بارگذاری اسلایدها...</p>
       </div>
     );
   }
@@ -358,7 +439,7 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
           </div>
           <h2 className="text-xl font-black text-slate-900 dark:text-white mb-2">ارائه در حال حاضر فعال نیست</h2>
           <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed mb-6">
-            نمایش عمومی اسلایدها توسط مدیر رویداد موقتاً متوقف شده است. به‌محض شروع نشست، این صفحه به‌صورت خودکار فعال می‌شود.
+            نمایش عمومی اسلایدها فعلاً متوقف شده است. به محض شروع نشست، این صفحه خودکار فعال می‌شود.
           </p>
           <button
             type="button"
@@ -381,85 +462,52 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
         <div className="max-w-md w-full rounded-[2rem] bg-white/95 dark:bg-[#111629]/92 border border-slate-200/80 dark:border-white/10 p-10 text-center">
           <SolarIcon name="presentation" className="w-12 h-12 mx-auto mb-4 text-rose-500" />
           <h2 className="text-lg font-bold text-slate-900 dark:text-white mb-2">هنوز اسلایدی ثبت نشده است</h2>
-          <p className="text-sm text-slate-500 dark:text-slate-400">از طریق پنل مدیریت می‌توانید اسلایدهای ارائه را اضافه کنید.</p>
+          <p className="text-sm text-slate-500 dark:text-slate-400">از پنل مدیریت می‌توانید اسلایدها را اضافه کنید.</p>
         </div>
       </div>
     );
   }
 
-  return (
+  // Reusable floating overlay controls rendered ON TOP of the slide (never pushes layout!)
+  const renderFloatingOverlay = () => (
     <div
-      ref={wrapperRef}
-      className={`flex-grow flex flex-col w-full ${
-        isFullscreen ? 'bg-[#090d1a] h-screen p-3 justify-center' : 'px-3 sm:px-6 lg:px-8 py-4 sm:py-6'
+      data-controls-overlay="true"
+      className={`absolute inset-x-0 top-0 bottom-0 pointer-events-none z-[135] transition-opacity duration-250 ${
+        controlsVisible ? 'opacity-100' : 'opacity-0'
       }`}
+      aria-hidden={!controlsVisible}
     >
-      {/* Mobile portrait rotate prompt */}
-      {isPortraitMobile && !dismissRotateHint && !rotatedLandscape && (
-        <div className="max-w-7xl mx-auto w-full mb-3 rounded-2xl bg-[#12172b] text-white px-4 py-3 flex items-center justify-between gap-3 border border-white/10 shadow-lg">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#e14974] to-[#f4824f] flex items-center justify-center shrink-0">
-              <SolarIcon name="rotate-phone" className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-xs font-bold leading-snug">برای نمایش بهتر اسلاید، صفحه را افقی کنید</div>
-              <div className="text-[11px] text-slate-300 truncate">روی دکمه مقابل بزنید یا گوشی را بچرخانید</div>
-            </div>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={handleRotateLandscape}
-              className="px-3 py-2 rounded-xl bg-white text-[#12172b] text-xs font-black cursor-pointer whitespace-nowrap min-h-[38px]"
-            >
-              افقی کردن
-            </button>
-            <button
-              type="button"
-              onClick={() => setDismissRotateHint(true)}
-              aria-label="بستن اعلان"
-              className="p-2 rounded-xl text-slate-300 hover:bg-white/10 cursor-pointer"
-            >
-              <SolarIcon name="x" className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Top compact viewer bar (NO slide navigation buttons for viewers!) */}
-      <div className={`max-w-[1440px] mx-auto w-full mb-3 flex flex-wrap items-center justify-between gap-2 ${rotatedLandscape ? 'hidden' : ''}`}>
-        <div className="flex items-center gap-3 min-w-0">
-          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#be123c] dark:text-rose-300 whitespace-nowrap">
-            <SolarIcon name="presentation" className="w-4 h-4" />
-            <span>{deckTitle || settings?.presentation_title || 'ارائه کلیدی'}</span>
+      {/* Top translucent gradient scrim for effortless legibility */}
+      <div
+        className={`absolute inset-x-0 top-0 pt-3 px-3 sm:px-5 pb-10 bg-gradient-to-b from-black/75 via-black/40 to-transparent flex items-center justify-between gap-2 ${
+          controlsVisible ? 'pointer-events-auto' : 'pointer-events-none'
+        }`}
+      >
+        <div className="flex items-center gap-2 min-w-0 text-white">
+          <span className="text-xs font-bold tabular-nums px-2.5 py-1 rounded-lg bg-white/15 backdrop-blur-md border border-white/15 shrink-0">
+            {safeIndex + 1} / {slides.length}
           </span>
-          <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
-          <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 tabular-nums whitespace-nowrap">
-            اسلاید {safeIndex + 1} از {slides.length}
-          </span>
-          <span className="hidden sm:inline text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
-          <span className="hidden sm:inline text-xs text-slate-500 dark:text-slate-400 truncate max-w-[260px]">
-            {activeSlide.chapter}
+          <span className="text-xs sm:text-sm font-bold truncate max-w-[46vw] sm:max-w-[420px]">
+            {activeSlide.title}
           </span>
         </div>
 
-        {/* Public viewing utilities: Zoom, Rotate, Fullscreen */}
         <div className="flex items-center gap-1.5 shrink-0">
-          <div className="flex items-center rounded-xl bg-white/90 dark:bg-[#13182a]/90 border border-slate-200/80 dark:border-white/10 p-0.5">
+          {/* Zoom controls */}
+          <div className="flex items-center rounded-xl bg-black/45 backdrop-blur-md border border-white/15 shadow-lg p-0.5 text-white">
             <button
               type="button"
               onClick={handleZoomOut}
               disabled={zoom <= 1}
               aria-label="کوچک‌نمایی"
-              className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+              className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-white/15 disabled:opacity-35 cursor-pointer"
             >
               <SolarIcon name="zoom-out" className="w-4 h-4" />
             </button>
             <button
               type="button"
               onClick={handleZoomReset}
-              title="بازنشانی زوم"
-              className="px-2 h-8 rounded-lg text-xs font-bold tabular-nums text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer whitespace-nowrap"
+              className="px-2 h-8 rounded-lg text-[11px] font-bold tabular-nums hover:bg-white/15 cursor-pointer"
             >
               {Math.round(zoom * 100)}%
             </button>
@@ -468,7 +516,7 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
               onClick={handleZoomIn}
               disabled={zoom >= 3}
               aria-label="بزرگ‌نمایی"
-              className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+              className="w-8 h-8 rounded-lg flex items-center justify-center hover:bg-white/15 disabled:opacity-35 cursor-pointer"
             >
               <SolarIcon name="zoom-in" className="w-4 h-4" />
             </button>
@@ -477,93 +525,172 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
           <button
             type="button"
             onClick={handleRotateLandscape}
-            title="نمایش افقی"
-            className="h-9 px-3 rounded-xl bg-white/90 dark:bg-[#13182a]/90 border border-slate-200/80 dark:border-white/10 text-slate-800 dark:text-slate-200 hover:border-rose-300 dark:hover:border-rose-500/50 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            aria-label="نمای افقی"
+            className="w-9 h-9 rounded-xl bg-black/45 backdrop-blur-md border border-white/15 shadow-lg text-white flex items-center justify-center hover:bg-white/15 cursor-pointer"
           >
-            <SolarIcon name="rotate-phone" className="w-4 h-4 text-[#e14974] dark:text-rose-400" />
-            <span className="hidden sm:inline">نمای افقی</span>
+            <SolarIcon name="rotate-phone" className="w-4 h-4" />
           </button>
 
-          <button
-            type="button"
-            onClick={handleToggleFullscreen}
-            title={isFullscreen ? 'خروج از تمام‌صفحه' : 'تمام‌صفحه'}
-            className="h-9 px-3 rounded-xl bg-white/90 dark:bg-[#13182a]/90 border border-slate-200/80 dark:border-white/10 text-slate-800 dark:text-slate-200 hover:border-rose-300 dark:hover:border-rose-500/50 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-          >
-            <SolarIcon name={isFullscreen ? 'minimize' : 'maximize'} className="w-4 h-4 text-[#e14974] dark:text-rose-400" />
-            <span className="hidden sm:inline">{isFullscreen ? 'خروج' : 'تمام‌صفحه'}</span>
-          </button>
+          {immersiveMode ? (
+            <button
+              type="button"
+              onClick={handleExitImmersive}
+              aria-label="بستن تمام‌صفحه"
+              className="h-9 px-3 rounded-xl bg-[#e14974] text-white text-xs font-bold shadow-lg flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <SolarIcon name="minimize" className="w-4 h-4" />
+              <span>خروج</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleToggleFullscreen}
+              aria-label="تمام‌صفحه"
+              className="w-9 h-9 rounded-xl bg-black/45 backdrop-blur-md border border-white/15 shadow-lg text-white flex items-center justify-center hover:bg-white/15 cursor-pointer"
+            >
+              <SolarIcon name="maximize" className="w-4 h-4" />
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Fixed 1920x1080 Presentation Canvas Stage */}
-      <div
-        className={
-          rotatedLandscape
-            ? 'fixed inset-0 z-[120] bg-[#080c19] flex items-center justify-center overflow-hidden'
-            : `max-w-[1440px] mx-auto w-full flex-grow flex items-center justify-center`
-        }
-      >
-        {/* In-app CSS 90° rotated landscape overlay controls (for iOS Safari fallback) */}
-        {rotatedLandscape && (
-          <div className="fixed top-3 inset-x-3 z-[130] flex items-center justify-between pointer-events-none">
-            <div className="pointer-events-auto flex items-center gap-1.5 bg-[#12172b]/90 backdrop-blur-md border border-white/15 rounded-2xl p-1.5 text-white">
+      {/* Bottom floating overlay (Admin presenter controls ONLY when logged in) */}
+      {isAdminLoggedIn && (
+        <div
+          className={`absolute inset-x-0 bottom-0 pt-10 pb-3 px-3 sm:px-5 bg-gradient-to-t from-black/80 via-black/45 to-transparent flex flex-col gap-2 ${
+            controlsVisible ? 'pointer-events-auto' : 'pointer-events-none'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={handleZoomOut}
-                className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-white/10 cursor-pointer"
-                aria-label="کوچک‌نمایی"
+                disabled={navBusy || safeIndex <= 0}
+                onClick={() => adminNavigate({ direction: 'prev' })}
+                className="h-10 px-3.5 rounded-xl bg-white/15 hover:bg-white/25 backdrop-blur-md border border-white/15 text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-35 cursor-pointer"
               >
-                <SolarIcon name="zoom-out" className="w-4 h-4" />
+                <SolarIcon name="chevron-right" className="w-4 h-4" />
+                <span>قبلی</span>
               </button>
               <button
                 type="button"
-                onClick={handleZoomReset}
-                className="px-2 h-9 rounded-xl text-xs font-bold tabular-nums hover:bg-white/10 cursor-pointer"
+                disabled={navBusy || safeIndex >= slides.length - 1}
+                onClick={() => adminNavigate({ direction: 'next' })}
+                className="h-10 px-4 rounded-xl bg-gradient-to-l from-[#e14974] to-[#f4824f] text-white text-xs font-bold flex items-center gap-1.5 shadow-lg disabled:opacity-35 cursor-pointer"
               >
-                {Math.round(zoom * 100)}%
+                <span>بعدی</span>
+                <SolarIcon name="chevron-left" className="w-4 h-4" />
               </button>
               <button
                 type="button"
-                onClick={handleZoomIn}
-                className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-white/10 cursor-pointer"
-                aria-label="بزرگ‌نمایی"
+                onClick={() => setShowJumpStrip((v) => !v)}
+                className="h-10 px-3 rounded-xl bg-white/15 hover:bg-white/25 backdrop-blur-md border border-white/15 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
               >
-                <SolarIcon name="zoom-in" className="w-4 h-4" />
+                <SolarIcon name="list" className="w-4 h-4" />
+                <span className="hidden sm:inline">پرش سریع</span>
               </button>
             </div>
             <button
               type="button"
-              onClick={handleRotateLandscape}
-              className="pointer-events-auto flex items-center gap-1.5 px-3.5 h-11 rounded-2xl bg-[#e14974] text-white text-xs font-bold shadow-lg cursor-pointer"
+              onClick={() => navigate('admin')}
+              className="h-9 px-3 rounded-xl bg-white/15 hover:bg-white/25 backdrop-blur-md border border-white/15 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
-              <SolarIcon name="x" className="w-4 h-4" />
-              <span>بستن نمای افقی</span>
+              <SolarIcon name="edit" className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">ویرایش اسلایدها</span>
             </button>
           </div>
-        )}
+          {showJumpStrip && (
+            <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+              {slides.map((sl, idx) => (
+                <button
+                  key={sl.id}
+                  type="button"
+                  onClick={() => adminNavigate({ index: idx })}
+                  className={`shrink-0 px-3 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer whitespace-nowrap ${
+                    idx === safeIndex
+                      ? 'bg-[#e14974] text-white border-[#e14974]'
+                      : 'bg-black/55 text-slate-200 border-white/15'
+                  }`}
+                >
+                  {idx + 1}. {sl.chapter}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
 
+  return (
+    <div
+      ref={wrapperRef}
+      className={
+        immersiveMode
+          ? 'fixed inset-0 z-[120] w-screen h-[100dvh] bg-[#080c19] overflow-hidden flex items-center justify-center p-0 m-0'
+          : 'flex-grow flex flex-col w-full px-1.5 sm:px-6 lg:px-8 py-3 sm:py-6'
+      }
+    >
+      {/* Inline compact header info ONLY on normal desktop/tablet view (hidden on portrait mobile & immersive mode!) */}
+      {!immersiveMode && !isPortraitMobile && (
+        <div className="max-w-[1440px] mx-auto w-full mb-3 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-[#be123c] dark:text-rose-300 truncate">
+              <SolarIcon name="presentation" className="w-4 h-4 shrink-0" />
+              <span className="truncate">{deckTitle || settings?.presentation_title || 'ارائه کلیدی'}</span>
+            </span>
+            <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
+            <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 tabular-nums whitespace-nowrap">
+              اسلاید {safeIndex + 1} از {slides.length}
+            </span>
+            <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
+            <span className="text-xs text-slate-500 dark:text-slate-400 truncate max-w-[240px]">
+              {activeSlide.chapter}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setControlsVisible((v) => !v)}
+            className="text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-[#e14974] dark:hover:text-rose-300 whitespace-nowrap cursor-pointer"
+          >
+            {controlsVisible ? 'مخفی کردن کنترل‌ها' : 'نمایش کنترل‌ها (یا کلیک روی اسلاید)'}
+          </button>
+        </div>
+      )}
+
+      {/* Fixed 1920x1080 Presentation Stage */}
+      <div
+        className={
+          immersiveMode
+            ? 'relative w-full h-full flex items-center justify-center overflow-hidden'
+            : 'max-w-[1440px] mx-auto w-full flex flex-col items-center justify-center'
+        }
+      >
         <div
           ref={stageRef}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
-          className={`relative overflow-hidden touch-none flex items-center justify-center ${
-            rotatedLandscape
-              ? 'shrink-0'
-              : `w-full aspect-video max-h-[calc(100vh-190px)] rounded-2xl sm:rounded-[2rem] border border-slate-200/80 dark:border-white/10 shadow-[0_32px_90px_-30px_rgba(15,23,42,0.28)] dark:shadow-[0_36px_100px_-30px_rgba(0,0,0,0.85)] bg-[#0d1226]`
-          } ${zoom > 1.01 ? 'cursor-grab active:cursor-grabbing' : ''}`}
+          className={`relative overflow-hidden touch-none flex items-center justify-center select-none bg-[#0d1226] ${
+            immersiveMode
+              ? 'w-full h-full rounded-none border-0 shadow-none'
+              : 'w-full aspect-video max-h-[calc(100dvh-160px)] rounded-xl sm:rounded-[1.75rem] border border-slate-200/80 dark:border-white/10 shadow-[0_28px_80px_-28px_rgba(15,23,42,0.3)] dark:shadow-[0_32px_90px_-28px_rgba(0,0,0,0.85)]'
+          } ${zoom > 1.01 ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'}`}
           style={
             rotatedLandscape
               ? {
-                  width: '100vh',
-                  height: '100vw',
-                  transform: 'rotate(90deg)',
+                  position: 'fixed',
+                  top: '50%',
+                  left: '50%',
+                  width: `${viewport.h}px`,
+                  height: `${viewport.w}px`,
+                  transform: 'translate(-50%, -50%) rotate(90deg)',
                 }
               : undefined
           }
         >
+          {/* Fixed 1920x1080 scaled canvas */}
           <div
             style={{
               width: CANVAS_W,
@@ -584,98 +711,78 @@ export const PresentationPage: React.FC<PresentationPageProps> = ({
               eventTitle={settings?.event_title || 'هفته ملی امنیت سایبری ۱۴۰۵'}
             />
           </div>
+
+          {/* Floating shadow overlay controls inside the slide frame (NEVER shifts layout!) */}
+          {renderFloatingOverlay()}
+
+          {/* Brief micro-hint on entering immersive mode */}
+          {showTapHint && !controlsVisible && (
+            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-[140] px-4 py-2 rounded-full bg-black/70 backdrop-blur-md text-white text-xs font-medium shadow-xl border border-white/15 pointer-events-none whitespace-nowrap">
+              برای نمایش یا مخفی کردن کنترل‌ها روی صفحه بزنید
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Rotate feedback notice */}
-      {rotateFeedback && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[140] px-4 py-2 rounded-full bg-[#12172b] text-white text-xs font-bold shadow-xl border border-white/15">
-          {rotateFeedback}
-        </div>
-      )}
-
-      {/* Audience subtle hint (zero navigation buttons!) */}
-      {!isAdminLoggedIn && !rotatedLandscape && !isFullscreen && (
-        <div className="max-w-[1440px] mx-auto w-full mt-3 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 px-1">
-          <span>اسلایدها به‌صورت زنده و هم‌زمان توسط سخنران جابه‌جا می‌شوند.</span>
-          <span className="hidden sm:inline">برای بزرگ‌نمایی از دو انگشت یا دکمه‌های زوم استفاده کنید.</span>
-        </div>
-      )}
-
-      {/* Presenter-only Control Bar (rendered strictly when Admin is authenticated) */}
-      {isAdminLoggedIn && !rotatedLandscape && (
-        <div className="max-w-[1440px] mx-auto w-full mt-4 bg-white/95 dark:bg-[#13182a]/95 backdrop-blur-xl border border-slate-200/80 dark:border-white/10 rounded-2xl p-3 sm:p-4 shadow-[0_18px_50px_-24px_rgba(15,23,42,0.2)]">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={navBusy || safeIndex <= 0}
-                onClick={() => adminNavigate({ direction: 'prev' })}
-                className="h-11 px-4 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-white text-sm font-bold flex items-center gap-2 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
-              >
-                <SolarIcon name="chevron-right" className="w-4 h-4" />
-                <span>اسلاید قبلی</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={navBusy || safeIndex >= slides.length - 1}
-                onClick={() => adminNavigate({ direction: 'next' })}
-                className="h-11 px-5 rounded-xl bg-gradient-to-l from-[#e14974] via-[#f0606b] to-[#f4824f] text-white text-sm font-bold flex items-center gap-2 shadow-[0_10px_24px_-8px_rgba(240,96,107,0.55)] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-all"
-              >
-                <span>اسلاید بعدی</span>
-                <SolarIcon name="chevron-left" className="w-4 h-4" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowJumpStrip((v) => !v)}
-                className="h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/5 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-              >
-                <SolarIcon name="list" className="w-4 h-4" />
-                <span className="hidden sm:inline">پرش سریع</span>
-              </button>
-            </div>
-
-            <div className="flex items-center gap-3 text-xs text-slate-600 dark:text-slate-300">
-              <span className="font-bold tabular-nums">
-                {safeIndex + 1} / {slides.length}
-              </span>
-              <span className="hidden md:inline text-slate-400">·</span>
-              <span className="hidden md:inline">کلیدهای جهت‌نما یا Space برای جابه‌جایی</span>
-              <button
-                type="button"
-                onClick={() => navigate('admin')}
-                className="h-9 px-3 rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-200 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                <SolarIcon name="edit" className="w-3.5 h-3.5" />
-                <span>ویرایش اسلایدها</span>
-              </button>
-            </div>
+      {/* Compact Portrait Mobile Meta & Landscape Action BELOW the slide (so the slide stays big at the top!) */}
+      {!immersiveMode && isPortraitMobile && (
+        <div className="w-full px-1.5 mt-3 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300 px-1">
+            <span className="font-bold truncate">{activeSlide.chapter}</span>
+            <span className="tabular-nums font-bold shrink-0">
+              اسلاید {safeIndex + 1} از {slides.length}
+            </span>
           </div>
 
-          {showJumpStrip && (
-            <div className="mt-3 pt-3 border-t border-slate-200/80 dark:border-white/10 flex gap-2 overflow-x-auto pb-1">
-              {slides.map((sl, idx) => {
-                const isCur = idx === safeIndex;
-                return (
-                  <button
-                    key={sl.id}
-                    type="button"
-                    onClick={() => adminNavigate({ index: idx })}
-                    className={`shrink-0 px-3.5 py-2 rounded-xl text-start border transition-all cursor-pointer max-w-[200px] ${
-                      isCur
-                        ? 'bg-[#12172b] text-white border-[#e14974] shadow-md'
-                        : 'bg-slate-50 dark:bg-slate-900/70 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700/80 hover:border-rose-300'
-                    }`}
-                  >
-                    <div className="text-[11px] font-bold opacity-75 tabular-nums">اسلاید {idx + 1}</div>
-                    <div className="text-xs font-bold truncate mt-0.5">{sl.title}</div>
-                  </button>
-                );
-              })}
+          {!dismissRotateHint && (
+            <div className="w-full rounded-2xl bg-[#12172b] text-white px-3.5 py-2.5 flex items-center justify-between gap-2.5 border border-white/10 shadow-md">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#e14974] to-[#f4824f] flex items-center justify-center shrink-0">
+                  <SolarIcon name="rotate-phone" className="w-4 h-4" />
+                </div>
+                <span className="text-xs font-bold leading-snug">برای نمایش تمام‌صفحه، گوشی را افقی کنید</span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleRotateLandscape}
+                  className="px-3 py-1.5 rounded-xl bg-white text-[#12172b] text-xs font-black cursor-pointer whitespace-nowrap"
+                >
+                  افقی
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDismissRotateHint(true)}
+                  aria-label="بستن"
+                  className="p-1.5 rounded-lg text-slate-300 hover:bg-white/10 cursor-pointer"
+                >
+                  <SolarIcon name="x" className="w-4 h-4" />
+                </button>
+              </div>
             </div>
           )}
+
+          <p className="text-[11px] text-center text-slate-500 dark:text-slate-400">
+            برای نمایش ابزارها و زوم، روی اسلاید بزنید.
+          </p>
+        </div>
+      )}
+
+      {/* Subtle desktop hint below stage (no clutter!) */}
+      {!immersiveMode && !isPortraitMobile && (
+        <div className="max-w-[1440px] mx-auto w-full mt-3 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 px-1">
+          <span>
+            {isAdminLoggedIn
+              ? 'کلیدهای جهت‌نما یا Space برای جابه‌جایی اسلایدها · کلیک روی اسلاید برای نمایش ابزارها'
+              : 'اسلایدها به‌صورت زنده توسط سخنران جابه‌جا می‌شوند · برای نمایش کنترل‌ها روی اسلاید بزنید'}
+          </span>
+          <button
+            type="button"
+            onClick={handleToggleFullscreen}
+            className="text-xs font-semibold text-[#be123c] dark:text-rose-300 hover:underline cursor-pointer whitespace-nowrap"
+          >
+            نمایش تمام‌صفحه
+          </button>
         </div>
       )}
     </div>

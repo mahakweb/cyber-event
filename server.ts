@@ -490,8 +490,8 @@ const store = {
     nav_draw_label: 'قرعه‌کشی زنده',
     nav_ticket_label: 'پیگیری بلیت',
     nav_presentation_label: 'ارائه کلیدی',
-    presentation_title: 'امنیت سایبری؛ ضرورت راهبردی و مسئولیت مشترک',
-    presentation_subtitle: 'هفته ملی امنیت سایبری ۱۴۰۵ — نشست تخصصی مدیران و کارشناسان فناوری اطلاعات و حراست',
+    presentation_title: 'امنیت سایبری در دستگاه‌های اجرایی',
+    presentation_subtitle: 'نشست مدیران، کارشناسان فناوری اطلاعات و حراست — هفته ملی امنیت سایبری ۱۴۰۵',
     presentation_active: 1,
     presentation_current_index: 0
   } as EventSettings,
