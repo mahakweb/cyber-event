@@ -448,6 +448,7 @@ interface Registrant {
   checked_in_at?: string | null;
   checked_in_by?: string | null;
   checkin_source?: 'registered' | 'walkin' | null;
+  is_fake?: number;
 }
 
 interface Question {
@@ -840,7 +841,7 @@ function buildDefaultTimelineItems(): TimelineItem[] {
     {
       id: 8,
       title: 'مسابقه آنلاین',
-      description: 'برگزاری مسابقه جذاب و همزمان با شرکت‌کنندگان و معرفی برگزیدگان',
+      description: 'برگزاری مسابقه جذاب و معرفی برگزیدگان',
       time_label: 'بخش ۸',
       speaker: 'ویژه تمامی حاضرین',
       icon: 'trophy',
@@ -2445,6 +2446,161 @@ app.get('/api/admin/stats', requireAdmin, (_req, res) => {
 app.get('/api/admin/registrants', requireAdmin, (_req, res) => {
   const registrants = [...store.registrants].sort((a, b) => b.id - a.id);
   res.json(registrants);
+});
+
+// Helper: generate unique fake mobile (reserved 0900 prefix) that never collides with real registrants
+function generateUniqueFakeMobile(): string {
+  const existing = new Set(store.registrants.map((r) => normalizeMobileCanonical(r.mobile)));
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const suffix = String(Math.floor(1000000 + Math.random() * 8999999));
+    const candidate = `0900${suffix}`;
+    if (!existing.has(candidate)) return candidate;
+  }
+  return `0900${String(Date.now()).slice(-7)}`;
+}
+
+// Helper: generate unique synthetic 10-digit fake national ID (passes mod-11 check, starts with 999)
+function generateUniqueFakeNationalId(): string {
+  const existing = new Set(store.registrants.map((r) => normalizeNationalIdCanonical(r.national_id)));
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const base9 = `999${String(Math.floor(100000 + Math.random() * 899999))}`;
+    const sum = base9.split('').reduce((acc, d, i) => acc + Number(d) * (10 - i), 0);
+    const rem = sum % 11;
+    const check = rem < 2 ? rem : 11 - rem;
+    const candidate = `${base9}${check}`;
+    if (!existing.has(candidate) && candidate !== '9999999999') return candidate;
+  }
+  return '';
+}
+
+// Create Fake / Test Registrants (Admin Protected — never affects real users)
+app.post('/api/admin/registrants/fake', requireAdmin, (req: AuthenticatedRequest, res) => {
+  const mode = req.body?.mode === 'bulk' ? 'bulk' : 'single';
+  const presentFlag = asFlag(req.body?.present) === 1 ? 1 : 0;
+  const nidModeRaw = req.body?.national_id_mode;
+  const nationalIdMode: 'empty' | 'fake' | 'custom' =
+    nidModeRaw === 'fake' || nidModeRaw === 'custom' ? nidModeRaw : 'empty';
+  const orgDefault = asTrimmedString(req.body?.organization, 160) || 'اکانت تستی';
+  const existingFakeCount = store.registrants.filter((r) => r.is_fake === 1).length;
+  const now = nowIso();
+
+  if (mode === 'bulk') {
+    const count = Math.min(50, Math.max(1, parseInt(String(req.body?.count || '1'), 10) || 1));
+    const firstBase = asTrimmedString(req.body?.first_name, 60) || 'کاربر';
+    const lastBase = asTrimmedString(req.body?.last_name, 60) || 'تستی';
+    const created: Registrant[] = [];
+
+    for (let i = 0; i < count; i++) {
+      const idxLabel = existingFakeCount + i + 1;
+      const mobile = generateUniqueFakeMobile();
+      const national_id = nationalIdMode === 'fake' ? generateUniqueFakeNationalId() : '';
+      const reg: Registrant = {
+        id: seq.registrants++,
+        first_name: firstBase,
+        last_name: `${lastBase} ${idxLabel}`,
+        mobile,
+        national_id,
+        organization: orgDefault,
+        token: crypto.randomBytes(16).toString('hex'),
+        registered_at: now,
+        present: presentFlag,
+        checked_in_at: presentFlag === 1 ? now : null,
+        checked_in_by: presentFlag === 1 ? req.admin!.username : null,
+        checkin_source: presentFlag === 1 ? 'registered' : null,
+        is_fake: 1
+      };
+      store.registrants.push(reg);
+      created.push(reg);
+    }
+
+    addAuditLog(
+      'CREATE_FAKE_REGISTRANT',
+      `ایجاد ${created.length} کاربر تستی توسط ${req.admin!.username}`
+    );
+    io.emit('attendance_updated', buildAttendanceSummary());
+    return res.status(201).json({ success: true, created_count: created.length, registrants: created });
+  }
+
+  // Single fake user
+  const first_name = asTrimmedString(req.body?.first_name, 80) || 'کاربر';
+  const last_name = asTrimmedString(req.body?.last_name, 80) || `تستی ${existingFakeCount + 1}`;
+  const rawMobile = asTrimmedString(req.body?.mobile, 30);
+  const mobile = rawMobile ? normalizeMobileCanonical(rawMobile) : generateUniqueFakeMobile();
+
+  if (!isValidMobile(mobile)) {
+    return res.status(400).json({ error: 'شماره موبایل واردشده نامعتبر است (مثال: 09001234567).' });
+  }
+  if (store.registrants.some((r) => normalizeMobileCanonical(r.mobile) === mobile)) {
+    return res.status(409).json({ error: 'این شماره موبایل قبلاً در سامانه ثبت شده است و برای جلوگیری از تداخل مجاز نیست.' });
+  }
+
+  let national_id = '';
+  if (nationalIdMode === 'fake') {
+    national_id = generateUniqueFakeNationalId();
+  } else if (nationalIdMode === 'custom') {
+    const rawNid = asTrimmedString(req.body?.national_id, 20);
+    if (rawNid) {
+      national_id = normalizeNationalIdCanonical(rawNid);
+      if (!/^\d{10}$/.test(national_id)) {
+        return res.status(400).json({ error: 'کد ملی تستی باید ۱۰ رقم باشد (یا گزینه بدون کد ملی را انتخاب کنید).' });
+      }
+      if (store.registrants.some((r) => r.national_id && normalizeNationalIdCanonical(r.national_id) === national_id)) {
+        return res.status(409).json({ error: 'این کد ملی قبلاً برای کاربر دیگری ثبت شده است.' });
+      }
+    }
+  }
+
+  const reg: Registrant = {
+    id: seq.registrants++,
+    first_name,
+    last_name,
+    mobile,
+    national_id,
+    organization: orgDefault,
+    token: crypto.randomBytes(16).toString('hex'),
+    registered_at: now,
+    present: presentFlag,
+    checked_in_at: presentFlag === 1 ? now : null,
+    checked_in_by: presentFlag === 1 ? req.admin!.username : null,
+    checkin_source: presentFlag === 1 ? 'registered' : null,
+    is_fake: 1
+  };
+  store.registrants.push(reg);
+
+  addAuditLog(
+    'CREATE_FAKE_REGISTRANT',
+    `ایجاد کاربر تستی: ${reg.first_name} ${reg.last_name} (${reg.mobile}) توسط ${req.admin!.username}`
+  );
+  io.emit('attendance_updated', buildAttendanceSummary());
+  res.status(201).json({ success: true, created_count: 1, registrants: [reg], registrant: reg });
+});
+
+// Delete ALL Fake / Test Registrants Only (Protected — real users remain untouched)
+app.delete('/api/admin/registrants/fake', requireAdmin, (req: AuthenticatedRequest, res) => {
+  const fakeIds = new Set(store.registrants.filter((r) => r.is_fake === 1).map((r) => r.id));
+  if (fakeIds.size === 0) {
+    return res.json({ success: true, deleted: 0 });
+  }
+
+  store.registrants = store.registrants.filter((r) => r.is_fake !== 1);
+  const removedSessionIds = new Set(
+    store.competition_sessions.filter((s) => fakeIds.has(s.registrant_id)).map((s) => s.id)
+  );
+  store.competition_sessions = store.competition_sessions.filter((s) => !fakeIds.has(s.registrant_id));
+  store.competition_answers = store.competition_answers.filter((a) => !removedSessionIds.has(a.session_id));
+  store.winners = store.winners.filter((w) => !fakeIds.has(w.registrant_id));
+  if (store.settings.current_question_winner && fakeIds.has(store.settings.current_question_winner.registrant_id)) {
+    store.settings.current_question_winner = null;
+  }
+  for (const sid of removedSessionIds) connectedParticipants.delete(sid);
+
+  addAuditLog(
+    'DELETE_FAKE_REGISTRANTS',
+    `حذف ${fakeIds.size} کاربر تستی توسط ${req.admin!.username} (کاربران واقعی دست‌نخورده باقی ماندند)`
+  );
+  io.emit('attendance_updated', buildAttendanceSummary());
+  io.emit('settings_updated', getPublicSettings());
+  res.json({ success: true, deleted: fakeIds.size });
 });
 
 // Delete Registrant (Protected)

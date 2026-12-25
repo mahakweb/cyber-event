@@ -13,6 +13,8 @@ import {
   DuplicateAction,
   ImportPreviewResponse
 } from '../components/RegistrantImportModal';
+import { FakeUserModal } from '../components/FakeUserModal';
+import { RegistrantDetailModal } from '../components/RegistrantDetailModal';
 import { api, socket, setAdminAuthToken } from '../services/api';
 import { EventSettings, Registrant, Question, CompetitionSession, Winner, AuditLog, LiveQuestionRespondent } from '../types';
 import { safeImageUrl } from '../utils/safeUrl';
@@ -74,6 +76,8 @@ const LOG_ACTION_LABELS: Record<string, string> = {
   UPDATE_SETTINGS: 'بروزرسانی تنظیمات',
   REGISTER_USER: 'ثبت‌نام کاربر',
   DELETE_REGISTRANT: 'حذف ثبت‌نام',
+  CREATE_FAKE_REGISTRANT: 'ایجاد کاربر تستی',
+  DELETE_FAKE_REGISTRANTS: 'حذف کاربران تستی',
   DELETE_REGISTRANTS_BULK: 'حذف انتخابی ثبت‌نام‌ها',
   DELETE_REGISTRANTS_ALL: 'حذف کلی ثبت‌نام‌ها',
   DELETE_QUESTION: 'حذف سوال',
@@ -186,6 +190,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
     preview: ImportPreviewResponse;
   } | null>(null);
   const [importSubmitting, setImportSubmitting] = useState(false);
+  const [fakeModalOpen, setFakeModalOpen] = useState(false);
+  const [fakeSubmitting, setFakeSubmitting] = useState(false);
+  const [detailRegistrantId, setDetailRegistrantId] = useState<number | null>(null);
 
   // Audit logs states
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
@@ -774,6 +781,48 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
         const res = await api.bulkDeleteRegistrants({ all: true });
         setSelectedRegistrants([]);
         flashNotice(true, `تمام ثبت‌نام‌ها (${res.deleted} مورد) حذف شدند.`);
+        await loadAdminData();
+      }
+    });
+  };
+
+  const handleCreateFakeUsers = async (payload: {
+    mode: 'single' | 'bulk';
+    first_name?: string;
+    last_name?: string;
+    mobile?: string;
+    national_id?: string;
+    national_id_mode?: 'empty' | 'fake' | 'custom';
+    organization?: string;
+    present?: boolean;
+    count?: number;
+  }) => {
+    setFakeSubmitting(true);
+    try {
+      const res = await api.createFakeRegistrants(payload);
+      setFakeModalOpen(false);
+      flashNotice(true, `${res.created_count} کاربر تستی با موفقیت ساخته شد.`);
+      await loadAdminData();
+    } finally {
+      setFakeSubmitting(false);
+    }
+  };
+
+  const requestDeleteAllFakeUsers = () => {
+    const fakeCount = registrants.filter((r) => r.is_fake === 1).length;
+    if (fakeCount === 0) return;
+    requestConfirm({
+      title: 'حذف همه کاربران تستی',
+      description: `فقط ${fakeCount} کاربر تستی (همراه با نتایج و جوایز تستی آن‌ها) حذف می‌شوند. هیچ‌کدام از کاربران واقعی تغییری نمی‌کنند.`,
+      confirmLabel: 'حذف کاربران تستی',
+      tone: 'danger',
+      action: async () => {
+        const res = await api.deleteAllFakeRegistrants();
+        setSelectedRegistrants([]);
+        if (detailRegistrantId && registrants.find((r) => r.id === detailRegistrantId)?.is_fake === 1) {
+          setDetailRegistrantId(null);
+        }
+        flashNotice(true, `${res.deleted} کاربر تستی حذف شدند.`);
         await loadAdminData();
       }
     });
@@ -2208,16 +2257,32 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
           })()}
 
           {/* Registrants Page */}
-          {activeTab === 'registrants' && (
+          {activeTab === 'registrants' && (() => {
+            const fakeCount = registrants.filter((r) => r.is_fake === 1).length;
+            return (
             <div className={cardClass}>
               <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 mb-5">
-                <h3 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
-                  مدیریت ثبت‌نام‌کنندگان{' '}
-                  <span className="text-sm font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
-                    ({registrants.length})
-                  </span>
-                </h3>
+                <div>
+                  <h3 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
+                    مدیریت ثبت‌نام‌کنندگان{' '}
+                    <span className="text-sm font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                      ({registrants.length}
+                      {fakeCount > 0 ? ` · ${fakeCount} تستی` : ''})
+                    </span>
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    برای مشاهده جزئیات کامل هر نفر، روی ردیف او کلیک کنید.
+                  </p>
+                </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setFakeModalOpen(true)}
+                    className="inline-flex items-center gap-2 bg-violet-600 hover:bg-violet-500 text-white px-4 py-2.5 rounded-full text-xs sm:text-sm font-bold transition-all shadow-sm cursor-pointer whitespace-nowrap"
+                  >
+                    <SolarIcon name="sparkles" className="w-4 h-4" />
+                    <span>ساخت کاربر تستی</span>
+                  </button>
                   <label className="inline-flex items-center gap-2 bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 px-4 py-2.5 rounded-full text-xs sm:text-sm font-bold transition-all shadow-sm cursor-pointer whitespace-nowrap">
                     <SolarIcon name="upload" className="w-4 h-4" />
                     <span>{sectionImporting === 'registrants' ? 'در حال ایمپورت...' : 'ایمپورت فایل'}</span>
@@ -2237,6 +2302,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                     <SolarIcon name="download" className="w-4 h-4" />
                     <span>خروجی اکسل</span>
                   </button>
+                  {fakeCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={requestDeleteAllFakeUsers}
+                      className="inline-flex items-center gap-1.5 bg-violet-500/12 hover:bg-violet-500/20 text-violet-700 dark:text-violet-300 px-4 py-2.5 rounded-full text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap tabular-nums"
+                    >
+                      <SolarIcon name="trash" className="w-4 h-4" />
+                      <span>حذف تستی‌ها ({fakeCount})</span>
+                    </button>
+                  )}
                   {selectedRegistrants.length > 0 && (
                     <button
                       type="button"
@@ -2299,13 +2374,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                         return (
                           <tr
                             key={reg.id}
-                            className={`transition-colors ${
+                            onClick={() => setDetailRegistrantId(reg.id)}
+                            className={`transition-colors cursor-pointer ${
                               checked
                                 ? 'bg-rose-500/8 dark:bg-rose-500/12'
-                                : 'hover:bg-rose-50/40 dark:hover:bg-white/5'
+                                : reg.is_fake === 1
+                                  ? 'bg-violet-500/[0.03] hover:bg-violet-500/10 dark:bg-violet-500/[0.05] dark:hover:bg-violet-500/12'
+                                  : 'hover:bg-rose-50/40 dark:hover:bg-white/5'
                             }`}
                           >
-                            <td className="p-3.5">
+                            <td className="p-3.5" onClick={(e) => e.stopPropagation()}>
                               <input
                                 type="checkbox"
                                 checked={checked}
@@ -2315,13 +2393,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                               />
                             </td>
                             <td className="p-3.5 font-bold text-slate-900 dark:text-white whitespace-nowrap">
-                              {reg.first_name} {reg.last_name}
+                              <div className="inline-flex items-center gap-2">
+                                <span>{reg.first_name} {reg.last_name}</span>
+                                {reg.is_fake === 1 && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-violet-500/15 text-violet-700 dark:text-violet-300 text-[10px] font-black">
+                                    تستی
+                                  </span>
+                                )}
+                              </div>
                             </td>
                             <td className="p-3.5 text-slate-700 dark:text-slate-300">{reg.organization}</td>
-                            <td className="p-3.5 text-[#e14974] dark:text-rose-400 tabular-nums whitespace-nowrap">{reg.mobile}</td>
-                            <td className="p-3.5 text-slate-700 dark:text-slate-300 tabular-nums whitespace-nowrap">{reg.national_id}</td>
+                            <td className="p-3.5 text-[#e14974] dark:text-rose-400 tabular-nums whitespace-nowrap" dir="ltr">{reg.mobile}</td>
+                            <td className="p-3.5 text-slate-700 dark:text-slate-300 tabular-nums whitespace-nowrap" dir={reg.national_id ? 'ltr' : 'rtl'}>
+                              {reg.national_id || <span className="text-slate-400 dark:text-slate-500 text-xs">—</span>}
+                            </td>
                             <td className="p-3.5 text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">{reg.token.substring(0, 10)}...</td>
-                            <td className="p-3.5">
+                            <td className="p-3.5" onClick={(e) => e.stopPropagation()}>
                               <button
                                 type="button"
                                 onClick={() => handleTogglePresent(reg.id, reg.present)}
@@ -2334,7 +2421,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                                 {reg.present === 1 ? 'حاضر' : 'غایب'}
                               </button>
                             </td>
-                            <td className="p-3.5">
+                            <td className="p-3.5" onClick={(e) => e.stopPropagation()}>
                               <button
                                 type="button"
                                 onClick={() => handleDeleteRegistrant(reg)}
@@ -2352,7 +2439,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                 </div>
               )}
             </div>
-          )}
+            );
+          })()}
 
           {/* Questions Page */}
           {activeTab === 'questions' && (
@@ -4241,6 +4329,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
         submitting={importSubmitting}
         onClose={() => !importSubmitting && setImportPreviewState(null)}
         onConfirm={handleConfirmRegistrantImport}
+      />
+
+      <FakeUserModal
+        open={fakeModalOpen}
+        submitting={fakeSubmitting}
+        onClose={() => !fakeSubmitting && setFakeModalOpen(false)}
+        onSubmit={handleCreateFakeUsers}
+      />
+
+      <RegistrantDetailModal
+        registrant={detailRegistrantId ? (registrants.find((r) => r.id === detailRegistrantId) || null) : null}
+        session={detailRegistrantId ? (participants.find((p) => p.registrant_id === detailRegistrantId) || null) : null}
+        winners={detailRegistrantId ? winners.filter((w) => w.registrant_id === detailRegistrantId) : []}
+        onClose={() => setDetailRegistrantId(null)}
+        onTogglePresent={handleTogglePresent}
+        onDelete={handleDeleteRegistrant}
+        onOpenTicket={(token) => {
+          setDetailRegistrantId(null);
+          navigate(`ticket/${token}`);
+        }}
       />
     </div>
   );

@@ -125,6 +125,7 @@ export interface Registrant {
   checked_in_at?: string | null;
   checked_in_by?: string | null;
   checkin_source?: 'registered' | 'walkin' | null;
+  is_fake?: number;
 }
 
 export interface Question {

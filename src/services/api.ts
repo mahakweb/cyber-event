@@ -111,6 +111,24 @@ export const api = {
     const res = await axios.patch(`/api/admin/registrants/${id}/present`, { present });
     return res.data;
   },
+  createFakeRegistrants: async (payload: {
+    mode: 'single' | 'bulk';
+    first_name?: string;
+    last_name?: string;
+    mobile?: string;
+    national_id?: string;
+    national_id_mode?: 'empty' | 'fake' | 'custom';
+    organization?: string;
+    present?: boolean;
+    count?: number;
+  }) => {
+    const res = await axios.post('/api/admin/registrants/fake', payload);
+    return res.data as { success: boolean; created_count: number; registrants: any[] };
+  },
+  deleteAllFakeRegistrants: async () => {
+    const res = await axios.delete('/api/admin/registrants/fake');
+    return res.data as { success: boolean; deleted: number };
+  },
   getQuestions: async () => {
     const res = await axios.get('/api/admin/questions');
     return res.data;
