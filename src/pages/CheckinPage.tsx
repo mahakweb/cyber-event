@@ -21,6 +21,24 @@ function normalizeDigits(raw: string): string {
     .replace(/[^\d]/g, '');
 }
 
+function normalizeMobileClient(raw: string): string {
+  const digits = normalizeDigits(raw);
+  if (/^9\d{9}$/.test(digits)) return `0${digits}`;
+  if (/^989\d{9}$/.test(digits)) return `0${digits.slice(2)}`;
+  if (/^00989\d{9}$/.test(digits)) return `0${digits.slice(4)}`;
+  return digits;
+}
+
+function isLikelyMobile(raw: string): boolean {
+  return /^09\d{9}$/.test(normalizeMobileClient(raw));
+}
+
+function normalizeNationalIdClient(raw: string): string {
+  const digits = normalizeDigits(raw);
+  if (digits.length > 0 && digits.length < 10) return digits.padStart(10, '0');
+  return digits;
+}
+
 function formatTimeFa(iso: string | null | undefined): string {
   if (!iso) return '—';
   const d = new Date(iso);
@@ -165,12 +183,22 @@ export const CheckinPage: React.FC<CheckinPageProps> = ({ isAdminLoggedIn, navig
     setErrorMsg('');
   };
 
-  const openWalkinSheet = (prefillMobile: string) => {
+  const openWalkinSheet = (prefill: string | { mobile?: string; national_id?: string }) => {
+    const mobile =
+      typeof prefill === 'string'
+        ? (isLikelyMobile(prefill) ? normalizeMobileClient(prefill) : '')
+        : (prefill.mobile || '');
+    const national_id =
+      typeof prefill === 'string'
+        ? (!isLikelyMobile(prefill) && normalizeDigits(prefill).length >= 8 && normalizeDigits(prefill).length <= 10
+            ? normalizeNationalIdClient(prefill)
+            : '')
+        : (prefill.national_id || '');
     setWalkinForm({
       first_name: '',
       last_name: '',
-      mobile: prefillMobile,
-      national_id: '',
+      mobile,
+      national_id,
       organization: '',
     });
     setSheetError('');
@@ -185,11 +213,14 @@ export const CheckinPage: React.FC<CheckinPageProps> = ({ isAdminLoggedIn, navig
     focusMobileInput();
   };
 
-  const performLookup = async (rawMobile?: string) => {
-    const clean = normalizeDigits(rawMobile ?? mobileInput).slice(0, 11);
+  const performLookup = async (rawQuery?: string) => {
+    const clean = normalizeDigits(rawQuery ?? mobileInput).slice(0, 14);
+    const mobileNorm = normalizeMobileClient(clean);
+    const looksMobile = /^09\d{9}$/.test(mobileNorm);
+    const looksNid = clean.length >= 8 && clean.length <= 12;
     setErrorMsg('');
-    if (!/^09\d{9}$/.test(clean)) {
-      setErrorMsg('لطفاً شماره موبایل ۱۱ رقمی معتبر (شروع با ۰۹) وارد کنید.');
+    if (!looksMobile && !looksNid) {
+      setErrorMsg('لطفاً شماره موبایل معتبر (با یا بدون صفر) یا کد ملی را وارد کنید.');
       return;
     }
 
@@ -198,7 +229,10 @@ export const CheckinPage: React.FC<CheckinPageProps> = ({ isAdminLoggedIn, navig
       const res = await api.lookupCheckinMobile(clean);
       if (!res.found) {
         setOutcome({ state: 'idle' });
-        openWalkinSheet(clean);
+        openWalkinSheet({
+          mobile: res.mobile || (looksMobile ? mobileNorm : ''),
+          national_id: res.national_id || (!looksMobile && looksNid ? normalizeNationalIdClient(clean) : ''),
+        });
         return;
       }
 
@@ -219,7 +253,7 @@ export const CheckinPage: React.FC<CheckinPageProps> = ({ isAdminLoggedIn, navig
         setAuthenticated(false);
         setCheckinAuthToken(null);
       } else {
-        setErrorMsg(err?.response?.data?.error || 'خطا در بررسی شماره موبایل.');
+        setErrorMsg(err?.response?.data?.error || 'خطا در بررسی شماره موبایل یا کد ملی.');
       }
     } finally {
       setBusy(false);
@@ -251,14 +285,14 @@ export const CheckinPage: React.FC<CheckinPageProps> = ({ isAdminLoggedIn, navig
     setSheetError('');
     setDuplicateExisting(null);
 
-    const mobile = normalizeDigits(walkinForm.mobile);
-    const national_id = normalizeDigits(walkinForm.national_id);
+    const mobile = normalizeMobileClient(walkinForm.mobile);
+    const national_id = normalizeNationalIdClient(walkinForm.national_id);
     if (!walkinForm.first_name.trim() || !walkinForm.last_name.trim() || !walkinForm.organization.trim()) {
       setSheetError('لطفاً نام، نام خانوادگی و سازمان را وارد کنید.');
       return;
     }
     if (!/^09\d{9}$/.test(mobile)) {
-      setSheetError('شماره موبایل باید ۱۱ رقم و با ۰۹ شروع شود.');
+      setSheetError('شماره موبایل نامعتبر است (مثال: 09123456789 یا 9123456789).');
       return;
     }
     if (!/^\d{10}$/.test(national_id)) {
@@ -309,7 +343,7 @@ export const CheckinPage: React.FC<CheckinPageProps> = ({ isAdminLoggedIn, navig
             </div>
             <h1 className="text-2xl font-black text-slate-900 dark:text-white">پذیرش جلوی در سالن</h1>
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-              برای بررسی شماره موبایل مهمانان و ثبت حضور، رمز پذیرش یا رمز مدیر را وارد کنید.
+              برای بررسی شماره موبایل یا کد ملی مهمانان و ثبت حضور، رمز پذیرش یا رمز مدیر را وارد کنید.
             </p>
           </div>
 
@@ -411,8 +445,11 @@ export const CheckinPage: React.FC<CheckinPageProps> = ({ isAdminLoggedIn, navig
         >
           <div className="space-y-2">
             <label htmlFor="checkin-mobile" className="block text-sm font-bold text-slate-800 dark:text-slate-100">
-              شماره موبایل مهمان را وارد کنید
+              شماره موبایل یا کد ملی مهمان را وارد کنید
             </label>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              شماره موبایل با صفر، بدون صفر یا با پیش‌شماره ۹۸+ و همچنین کد ملی پشتیبانی می‌شود.
+            </p>
             <div className="relative">
               <input
                 ref={mobileInputRef}
@@ -422,11 +459,11 @@ export const CheckinPage: React.FC<CheckinPageProps> = ({ isAdminLoggedIn, navig
                 dir="ltr"
                 value={mobileInput}
                 onChange={(e) => {
-                  const clean = normalizeDigits(e.target.value).slice(0, 11);
+                  const clean = normalizeDigits(e.target.value).slice(0, 14);
                   setMobileInput(clean);
                   setErrorMsg('');
                 }}
-                placeholder="09123456789"
+                placeholder="09123456789 / کد ملی"
                 className="w-full bg-slate-50 dark:bg-slate-950/80 border-2 border-slate-200 dark:border-slate-700 focus:border-[#e14974] rounded-2xl px-4 py-4 text-center text-2xl font-black tracking-widest tabular-nums text-slate-900 dark:text-white focus:outline-none focus:ring-4 focus:ring-rose-500/10"
               />
               {mobileInput && (
@@ -434,7 +471,7 @@ export const CheckinPage: React.FC<CheckinPageProps> = ({ isAdminLoggedIn, navig
                   type="button"
                   onClick={() => resetForNext(true)}
                   className="absolute inset-y-0 start-3 flex items-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
-                  aria-label="پاک کردن شماره"
+                  aria-label="پاک کردن ورودی"
                 >
                   <SolarIcon name="x" className="w-5 h-5" />
                 </button>
@@ -445,16 +482,16 @@ export const CheckinPage: React.FC<CheckinPageProps> = ({ isAdminLoggedIn, navig
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
             <button
               type="submit"
-              disabled={busy || mobileInput.length < 11}
+              disabled={busy || mobileInput.length < 8}
               className="flex-1 min-h-[52px] rounded-2xl bg-gradient-to-l from-[#e14974] via-[#f0606b] to-[#f4824f] text-white font-black text-base shadow-[0_12px_28px_-8px_rgba(225,73,116,0.6)] disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed flex items-center justify-center gap-2"
             >
               <SolarIcon name="check-circle" className="w-5 h-5" />
-              <span>{busy ? 'در حال بررسی...' : 'بررسی شماره'}</span>
+              <span>{busy ? 'در حال بررسی...' : 'بررسی و استعلام'}</span>
             </button>
 
             <button
               type="button"
-              onClick={() => openWalkinSheet(normalizeDigits(mobileInput).slice(0, 11))}
+              onClick={() => openWalkinSheet(normalizeDigits(mobileInput).slice(0, 14))}
               className="min-h-[52px] px-5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm font-bold text-slate-800 dark:text-slate-100 hover:border-rose-300 cursor-pointer whitespace-nowrap"
             >
               ثبت‌نام سریع
@@ -490,8 +527,16 @@ export const CheckinPage: React.FC<CheckinPageProps> = ({ isAdminLoggedIn, navig
                 <h2 className="text-xl font-black text-slate-900 dark:text-white">
                   {outcome.registrant.first_name} {outcome.registrant.last_name}
                 </h2>
-                <p className="text-xs text-slate-600 dark:text-slate-300">
-                  {outcome.registrant.organization} · <span className="tabular-nums" dir="ltr">{outcome.registrant.mobile}</span>
+                <p className="text-xs text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                  <span>{outcome.registrant.organization}</span>
+                  <span>·</span>
+                  <span className="tabular-nums" dir="ltr">{outcome.registrant.mobile}</span>
+                  {outcome.registrant.national_id && (
+                    <>
+                      <span>·</span>
+                      <span className="tabular-nums" dir="ltr">کد ملی: {outcome.registrant.national_id}</span>
+                    </>
+                  )}
                 </p>
               </div>
               <div className="w-11 h-11 rounded-2xl bg-emerald-500 text-white flex items-center justify-center shrink-0">
@@ -528,8 +573,16 @@ export const CheckinPage: React.FC<CheckinPageProps> = ({ isAdminLoggedIn, navig
                 <h2 className="text-lg font-black text-slate-900 dark:text-white">
                   {outcome.registrant.first_name} {outcome.registrant.last_name}
                 </h2>
-                <p className="text-xs text-slate-600 dark:text-slate-300">
-                  {outcome.registrant.organization} · <span className="tabular-nums" dir="ltr">{outcome.registrant.mobile}</span>
+                <p className="text-xs text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                  <span>{outcome.registrant.organization}</span>
+                  <span>·</span>
+                  <span className="tabular-nums" dir="ltr">{outcome.registrant.mobile}</span>
+                  {outcome.registrant.national_id && (
+                    <>
+                      <span>·</span>
+                      <span className="tabular-nums" dir="ltr">کد ملی: {outcome.registrant.national_id}</span>
+                    </>
+                  )}
                 </p>
               </div>
               <SolarIcon name="check-circle" className="w-8 h-8 text-blue-600 dark:text-blue-400 shrink-0" />
@@ -571,7 +624,7 @@ export const CheckinPage: React.FC<CheckinPageProps> = ({ isAdminLoggedIn, navig
               </span>
             </p>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              فرم خالی و آماده ورود شماره نفر بعدی است.
+              فرم خالی و آماده ورود شماره موبایل یا کد ملی نفر بعدی است.
             </p>
           </div>
         )}
@@ -639,7 +692,7 @@ export const CheckinPage: React.FC<CheckinPageProps> = ({ isAdminLoggedIn, navig
                       ثبت‌نام و ثبت حضور لحظه‌ای
                     </h2>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      این شماره در سامانه ثبت‌نام نشده است؛ اطلاعات را وارد کنید.
+                      این مشخصات در سامانه ثبت‌نام نشده است؛ اطلاعات را وارد کنید.
                     </p>
                   </div>
                   <button
@@ -703,9 +756,10 @@ export const CheckinPage: React.FC<CheckinPageProps> = ({ isAdminLoggedIn, navig
                       type="tel"
                       inputMode="numeric"
                       dir="ltr"
-                      maxLength={11}
+                      maxLength={14}
                       value={walkinForm.mobile}
-                      onChange={(e) => setWalkinForm({ ...walkinForm, mobile: normalizeDigits(e.target.value).slice(0, 11) })}
+                      onChange={(e) => setWalkinForm({ ...walkinForm, mobile: normalizeDigits(e.target.value).slice(0, 14) })}
+                      placeholder="09123456789"
                       className="w-full bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-sm tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-rose-400"
                       required
                     />

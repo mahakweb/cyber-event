@@ -8,6 +8,11 @@ import { AttendanceAdminTab } from '../components/AttendanceAdminTab';
 import { LiveDrawWheel } from '../components/LiveDrawWheel';
 import { WinnerRevealModal } from '../components/WinnerRevealModal';
 import { AdminReportsTab } from '../components/AdminReportsTab';
+import {
+  RegistrantImportModal,
+  DuplicateAction,
+  ImportPreviewResponse
+} from '../components/RegistrantImportModal';
 import { api, socket, setAdminAuthToken } from '../services/api';
 import { EventSettings, Registrant, Question, CompetitionSession, Winner, AuditLog, LiveQuestionRespondent } from '../types';
 import { safeImageUrl } from '../utils/safeUrl';
@@ -175,6 +180,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
   const [backupDownloading, setBackupDownloading] = useState(false);
   const [backupMsg, setBackupMsg] = useState<{ success: boolean; text: string } | null>(null);
   const [sectionImporting, setSectionImporting] = useState<string | null>(null);
+  const [importPreviewState, setImportPreviewState] = useState<{
+    filename: string;
+    rows: any[];
+    preview: ImportPreviewResponse;
+  } | null>(null);
+  const [importSubmitting, setImportSubmitting] = useState(false);
 
   // Audit logs states
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
@@ -949,12 +960,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
     try {
       const records = await parseTableFile(file);
       if (section === 'registrants') {
-        const res = await api.importRegistrants(mapRegistrantRows(records));
-        const errHint = res.errors?.[0] ? ` (${res.errors[0]})` : '';
-        flashNotice(
-          res.added > 0 || res.updated > 0,
-          `ایمپورت ثبت‌نام‌ها: ${res.added} جدید، ${res.updated} بروزرسانی، ${res.skipped} رد شده${errHint}`
-        );
+        const mapped = mapRegistrantRows(records);
+        const preview = await api.previewImportRegistrants(mapped);
+        setImportPreviewState({ filename: file.name, rows: mapped, preview });
+        return;
       } else if (section === 'questions') {
         const res = await api.importQuestions(mapQuestionRows(records));
         const errHint = res.errors?.[0] ? ` (${res.errors[0]})` : '';
@@ -982,6 +991,36 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
       flashNotice(false, err?.response?.data?.error || err?.message || 'خطا در خواندن یا ایمپورت فایل.');
     } finally {
       setSectionImporting(null);
+    }
+  };
+
+  const handleConfirmRegistrantImport = async (
+    resolutions: Record<string, DuplicateAction>,
+    defaultAction: DuplicateAction
+  ) => {
+    if (!importPreviewState) return;
+    setImportSubmitting(true);
+    try {
+      const res = await api.importRegistrants(importPreviewState.rows, {
+        resolutions,
+        default_duplicate_action: defaultAction
+      });
+      const parts: string[] = [`${res.added} جدید`];
+      if ((res.merged || 0) > 0) parts.push(`${res.merged} ادغام هوشمند`);
+      if ((res.replaced || 0) > 0) parts.push(`${res.replaced} جایگزین`);
+      if ((res.kept_existing || 0) > 0) parts.push(`${res.kept_existing} حفظ قبلی`);
+      if (res.skipped > 0) parts.push(`${res.skipped} رد شده`);
+      const errHint = res.errors?.[0] ? ` (${res.errors[0]})` : '';
+      flashNotice(
+        res.added > 0 || res.updated > 0 || (res.kept_existing || 0) > 0,
+        `ایمپورت ثبت‌نام‌ها انجام شد: ${parts.join('، ')}${errHint}`
+      );
+      setImportPreviewState(null);
+      await loadAdminData();
+    } catch (err: any) {
+      flashNotice(false, err?.response?.data?.error || err?.message || 'خطا در ثبت ایمپورت.');
+    } finally {
+      setImportSubmitting(false);
     }
   };
 
@@ -4194,6 +4233,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
           </div>,
           document.body
         )}
+
+      <RegistrantImportModal
+        open={!!importPreviewState}
+        filename={importPreviewState?.filename || ''}
+        preview={importPreviewState?.preview || null}
+        submitting={importSubmitting}
+        onClose={() => !importSubmitting && setImportPreviewState(null)}
+        onConfirm={handleConfirmRegistrantImport}
+      />
     </div>
   );
 };

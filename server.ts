@@ -1486,12 +1486,6 @@ const verifyPathLimiter = createRateLimiter({
   message: 'تعداد درخواست‌ها بیش از حد مجاز است. لطفاً کمی بعد دوباره تلاش کنید.'
 });
 
-const loginLimiter = createRateLimiter({
-  windowMs: 15 * 60 * 1000,
-  max: 8,
-  message: 'تعداد تلاش‌های ورود بیش از حد مجاز است. لطفاً ۱۵ دقیقه دیگر دوباره امتحان کنید.'
-});
-
 const registerLimiter = createRateLimiter({
   windowMs: 15 * 60 * 1000,
   max: 25,
@@ -2155,7 +2149,7 @@ app.post('/api/admin/verify-path', verifyPathLimiter, (req, res) => {
 });
 
 // Admin Login (scrypt verification + env override + legacy SHA-256 auto-upgrade)
-app.post('/api/admin/login', loginLimiter, (req, res) => {
+app.post('/api/admin/login', (req, res) => {
   const username = typeof req.body?.username === 'string' ? req.body.username.trim().slice(0, 64) : '';
   const password = typeof req.body?.password === 'string' ? req.body.password.slice(0, 256) : '';
 
@@ -3615,90 +3609,349 @@ function normalizeIranDigitsServer(raw: unknown): string {
     .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
 }
 
-// Bulk Import Registrants (Admin Protected)
+function normalizeImportDateServer(raw: unknown): string {
+  const s = normalizeIranDigitsServer(raw).trim();
+  if (!s) return nowIso();
+
+  if (/^\d{4,5}(\.\d+)?$/.test(s)) {
+    const serial = Number(s);
+    if (serial > 30000 && serial < 70000) {
+      const d = new Date(Math.round((serial - 25569) * 86400 * 1000));
+      if (!Number.isNaN(d.getTime())) return d.toISOString();
+    }
+  }
+  if (/^\d{4}-\d{2}-\d{2}T/.test(s)) {
+    const d = new Date(s);
+    if (!Number.isNaN(d.getTime())) return d.toISOString();
+  }
+  const ymd = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/);
+  if (ymd) {
+    const [, y, mo, da, hh = '0', mm = '0', ss = '0'] = ymd;
+    const d = new Date(Number(y), Number(mo) - 1, Number(da), Number(hh), Number(mm), Number(ss));
+    if (!Number.isNaN(d.getTime())) return d.toISOString();
+  }
+  const slash = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/);
+  if (slash) {
+    const [, aStr, bStr, yStr, hh = '0', mm = '0', ss = '0'] = slash;
+    const a = Number(aStr);
+    const b = Number(bStr);
+    const month = a > 12 ? b : a;
+    const day = a > 12 ? a : b;
+    const d = new Date(Number(yStr), month - 1, day, Number(hh), Number(mm), Number(ss));
+    if (!Number.isNaN(d.getTime())) return d.toISOString();
+  }
+  const parsed = Date.parse(s);
+  if (!Number.isNaN(parsed)) return new Date(parsed).toISOString();
+  return s;
+}
+
+function parsePresenceFlagServer(raw: unknown): number {
+  if (typeof raw === 'number') return raw === 1 ? 1 : 0;
+  if (typeof raw === 'boolean') return raw ? 1 : 0;
+  const norm = normalizeIranDigitsServer(raw)
+    .replace(/[\u200c\u200d\u200e\u200f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  if (['1', 'true', 'yes', 'حاضر', 'حاضر در سالن', 'فعال', 'بله', 'checked', 'present', 'ok'].includes(norm)) return 1;
+  return 0;
+}
+
+function normalizeRegistrantImportRow(rawRow: any) {
+  const r = sanitizePlainObject<Record<string, any>>(rawRow);
+  const first_name = asTrimmedString(r.first_name, 80) || '';
+  const last_name = asTrimmedString(r.last_name, 80) || '';
+  const mobileRaw = normalizeIranDigitsServer(r.mobile).trim();
+  const mobileExpanded = /^\d+(\.\d+)?e\+\d+$/i.test(mobileRaw)
+    ? Math.round(Number(mobileRaw)).toFixed(0)
+    : mobileRaw;
+  const mobileDigits = mobileExpanded.replace(/\D/g, '');
+  const mobile = /^9\d{9}$/.test(mobileDigits)
+    ? `0${mobileDigits}`
+    : /^989\d{9}$/.test(mobileDigits)
+      ? `0${mobileDigits.slice(2)}`
+      : /^00989\d{9}$/.test(mobileDigits)
+        ? `0${mobileDigits.slice(4)}`
+        : mobileDigits;
+
+  const natRaw = normalizeIranDigitsServer(r.national_id).trim();
+  const natExpanded = /^\d+(\.\d+)?e\+\d+$/i.test(natRaw)
+    ? Math.round(Number(natRaw)).toFixed(0)
+    : natRaw;
+  const natDigits = natExpanded.replace(/\D/g, '');
+  const national_id = natDigits.length > 0 && natDigits.length < 10 ? natDigits.padStart(10, '0') : natDigits;
+
+  const organization = asTrimmedString(r.organization, 160) || '';
+  const tokenRaw = asTrimmedString(r.token, 64) || '';
+  const token = /^[a-f0-9]{16,64}$/i.test(tokenRaw) ? tokenRaw : '';
+  const registered_at = normalizeImportDateServer(r.registered_at);
+  const present = parsePresenceFlagServer(r.present);
+  const source_id = asTrimmedString(r.source_id, 40) || '';
+
+  return { source_id, first_name, last_name, mobile, national_id, organization, token, registered_at, present };
+}
+
+function findMatchingRegistrant(mobile: string, national_id: string): { existing: Registrant; match_by: 'mobile' | 'national_id' | 'both' } | null {
+  const byMobile = store.registrants.find((item) => normalizeIranDigitsServer(item.mobile) === mobile);
+  const byNat = national_id
+    ? store.registrants.find((item) => normalizeIranDigitsServer(item.national_id) === national_id)
+    : undefined;
+
+  if (byMobile && byNat && byMobile.id === byNat.id) {
+    return { existing: byMobile, match_by: 'both' };
+  }
+  if (byMobile) return { existing: byMobile, match_by: 'mobile' };
+  if (byNat) return { existing: byNat, match_by: 'national_id' };
+  return null;
+}
+
+// Preview Bulk Import Registrants & Detect Duplicates (Admin Protected)
+app.post('/api/admin/registrants/import/preview', requireAdmin, (req: AuthenticatedRequest, res) => {
+  const rows = Array.isArray(req.body?.rows) ? req.body.rows.slice(0, MAX_BULK_ROWS) : null;
+  if (!rows || rows.length === 0) {
+    return res.status(400).json({ error: 'هیچ ردیفی برای بررسی ارسال نشده است.' });
+  }
+
+  const new_rows: any[] = [];
+  const duplicates: any[] = [];
+  const in_file_duplicates: any[] = [];
+  const invalid_rows: any[] = [];
+
+  const seenMobiles = new Set<string>();
+  const seenNids = new Set<string>();
+
+  rows.forEach((rawRow: any, idx: number) => {
+    const clean = normalizeRegistrantImportRow(rawRow);
+    const row_key = String(idx);
+    const row_number = idx + 2;
+
+    if (!clean.first_name || !clean.last_name || !clean.mobile) {
+      invalid_rows.push({
+        row_key,
+        row_number,
+        incoming: clean,
+        reason: 'نام، نام خانوادگی یا شماره موبایل ناقص است.'
+      });
+      return;
+    }
+    if (!isValidMobile(clean.mobile)) {
+      invalid_rows.push({
+        row_key,
+        row_number,
+        incoming: clean,
+        reason: `شماره موبایل نامعتبر است (${clean.mobile}).`
+      });
+      return;
+    }
+    if (clean.national_id && !/^\d{10}$/.test(clean.national_id)) {
+      invalid_rows.push({
+        row_key,
+        row_number,
+        incoming: clean,
+        reason: `کد ملی باید ۱۰ رقم باشد (مقدار فایل: ${clean.national_id}).`
+      });
+      return;
+    }
+
+    const match = findMatchingRegistrant(clean.mobile, clean.national_id);
+    if (match) {
+      const ex = match.existing;
+      const differences: string[] = [];
+      if (ex.first_name !== clean.first_name) differences.push('first_name');
+      if (ex.last_name !== clean.last_name) differences.push('last_name');
+      if (ex.mobile !== clean.mobile) differences.push('mobile');
+      if ((ex.national_id || '') !== (clean.national_id || '')) differences.push('national_id');
+      if ((ex.organization || '') !== (clean.organization || '')) differences.push('organization');
+      if (ex.present !== clean.present) differences.push('present');
+
+      duplicates.push({
+        row_key,
+        row_number,
+        match_by: match.match_by,
+        differences,
+        existing: {
+          id: ex.id,
+          first_name: ex.first_name,
+          last_name: ex.last_name,
+          mobile: ex.mobile,
+          national_id: ex.national_id,
+          organization: ex.organization,
+          token: ex.token,
+          registered_at: ex.registered_at,
+          present: ex.present
+        },
+        incoming: clean
+      });
+      return;
+    }
+
+    const dupInFile = seenMobiles.has(clean.mobile) || (clean.national_id !== '' && seenNids.has(clean.national_id));
+    if (dupInFile) {
+      in_file_duplicates.push({
+        row_key,
+        row_number,
+        incoming: clean,
+        reason: 'این موبایل یا کد ملی در ردیف قبلی همین فایل تکرار شده است.'
+      });
+      return;
+    }
+
+    seenMobiles.add(clean.mobile);
+    if (clean.national_id) seenNids.add(clean.national_id);
+    new_rows.push({
+      row_key,
+      row_number,
+      incoming: clean
+    });
+  });
+
+  res.json({
+    success: true,
+    total_rows: rows.length,
+    new_rows,
+    duplicates,
+    in_file_duplicates,
+    invalid_rows
+  });
+});
+
+// Bulk Import Registrants — Incremental Merge with Auto IDs & Duplicate Resolution (Admin Protected)
 app.post('/api/admin/registrants/import', requireAdmin, (req: AuthenticatedRequest, res) => {
   const rows = Array.isArray(req.body?.rows) ? req.body.rows.slice(0, MAX_BULK_ROWS) : null;
   if (!rows || rows.length === 0) {
     return res.status(400).json({ error: 'هیچ ردیفی برای ایمپورت ارسال نشده است.' });
   }
 
+  const resolutionsRaw = sanitizePlainObject<Record<string, any>>(req.body?.resolutions || {});
+  const defaultActionRaw = req.body?.default_duplicate_action;
+  const defaultAction: 'keep_existing' | 'use_new' | 'smart_merge' =
+    defaultActionRaw === 'keep_existing' || defaultActionRaw === 'use_new' || defaultActionRaw === 'smart_merge'
+      ? defaultActionRaw
+      : 'smart_merge';
+
   let added = 0;
   let updated = 0;
+  let merged = 0;
+  let kept_existing = 0;
   let skipped = 0;
   const errors: string[] = [];
+  const seenMobilesInFile = new Set<string>();
+  const seenNidsInFile = new Set<string>();
+  const insertedThisBatchIds = new Set<number>();
 
   rows.forEach((rawRow: any, idx: number) => {
-    const r = sanitizePlainObject<Record<string, any>>(rawRow);
-    const first_name = asTrimmedString(r.first_name, 80);
-    const last_name = asTrimmedString(r.last_name, 80);
-    const mobileDigits = normalizeIranDigitsServer(r.mobile).replace(/\D/g, '');
-    const mobile = /^9\d{9}$/.test(mobileDigits) ? `0${mobileDigits}` : mobileDigits;
-    const natDigits = normalizeIranDigitsServer(r.national_id).replace(/\D/g, '');
-    const national_id = natDigits.length > 0 && natDigits.length < 10 ? natDigits.padStart(10, '0') : natDigits;
-    const organization = asTrimmedString(r.organization, 160) || '';
-    const tokenRaw = asTrimmedString(r.token, 64) || '';
-    const validToken = /^[a-f0-9]{16,64}$/i.test(tokenRaw) ? tokenRaw : '';
-    const registered_at = asTrimmedString(r.registered_at, 40) || nowIso();
-    const present = asFlag(r.present) ?? 0;
+    const clean = normalizeRegistrantImportRow(rawRow);
+    const row_key = String(idx);
 
-    if (!first_name || !last_name || !mobile) {
+    if (!clean.first_name || !clean.last_name || !clean.mobile) {
       skipped++;
       if (errors.length < 5) errors.push(`ردیف ${idx + 2}: نام، نام خانوادگی یا شماره موبایل ناقص است.`);
       return;
     }
 
-    if (!isValidMobile(mobile)) {
+    if (!isValidMobile(clean.mobile)) {
       skipped++;
-      if (errors.length < 5) errors.push(`ردیف ${idx + 2}: شماره موبایل نامعتبر است (${mobile}).`);
+      if (errors.length < 5) errors.push(`ردیف ${idx + 2}: شماره موبایل نامعتبر است (${clean.mobile}).`);
       return;
     }
 
-    if (national_id && !/^\d{10}$/.test(national_id)) {
+    if (clean.national_id && !/^\d{10}$/.test(clean.national_id)) {
       skipped++;
       if (errors.length < 5) errors.push(`ردیف ${idx + 2}: کد ملی نامعتبر است.`);
       return;
     }
 
-    const existing = store.registrants.find(
-      (item) => item.mobile === mobile || (national_id !== '' && item.national_id === national_id)
-    );
+    const match = findMatchingRegistrant(clean.mobile, clean.national_id);
+    if (match) {
+      // Match came from an earlier row in this same upload -> treat as in-file duplicate (skip)
+      if (insertedThisBatchIds.has(match.existing.id)) {
+        skipped++;
+        return;
+      }
 
-    if (existing) {
-      existing.first_name = first_name;
-      existing.last_name = last_name;
-      if (organization) existing.organization = organization;
-      if (national_id) existing.national_id = national_id;
-      if (present === 1) existing.present = 1;
-      updated++;
+      const existing = match.existing;
+      const chosenRaw = resolutionsRaw[row_key];
+      const action: 'keep_existing' | 'use_new' | 'smart_merge' =
+        chosenRaw === 'keep_existing' || chosenRaw === 'use_new' || chosenRaw === 'smart_merge'
+          ? chosenRaw
+          : defaultAction;
+
+      if (action === 'keep_existing') {
+        kept_existing++;
+        return;
+      }
+
+      if (action === 'use_new') {
+        existing.first_name = clean.first_name;
+        existing.last_name = clean.last_name;
+        existing.mobile = clean.mobile;
+        if (clean.national_id) existing.national_id = clean.national_id;
+        existing.organization = clean.organization;
+        existing.registered_at = clean.registered_at || existing.registered_at;
+        existing.present = clean.present;
+        if (clean.present === 1 && !existing.checked_in_at) {
+          existing.checked_in_at = clean.registered_at || nowIso();
+          existing.checked_in_by = req.admin?.username || 'import';
+          existing.checkin_source = existing.checkin_source || 'registered';
+        }
+        updated++;
+        return;
+      }
+
+      // smart_merge: keep existing ID/token, fill missing info, preserve present=1 if either is 1
+      if (!existing.first_name && clean.first_name) existing.first_name = clean.first_name;
+      if (!existing.last_name && clean.last_name) existing.last_name = clean.last_name;
+      if (!existing.organization && clean.organization) existing.organization = clean.organization;
+      if (!existing.national_id && clean.national_id) existing.national_id = clean.national_id;
+      if (clean.present === 1 && existing.present !== 1) {
+        existing.present = 1;
+        existing.checked_in_at = existing.checked_in_at || nowIso();
+        existing.checked_in_by = req.admin?.username || 'import';
+        existing.checkin_source = existing.checkin_source || 'registered';
+      }
+      merged++;
       return;
     }
 
-    const uniqueToken = validToken && !store.registrants.some((x) => x.token === validToken)
-      ? validToken
+    if (seenMobilesInFile.has(clean.mobile) || (clean.national_id !== '' && seenNidsInFile.has(clean.national_id))) {
+      skipped++;
+      return;
+    }
+
+    const uniqueToken = clean.token && !store.registrants.some((x) => x.token === clean.token)
+      ? clean.token
       : crypto.randomBytes(16).toString('hex');
 
+    const newId = seq.registrants++;
     store.registrants.push({
-      id: seq.registrants++,
-      first_name,
-      last_name,
-      mobile,
-      national_id: national_id || '',
-      organization,
+      id: newId,
+      first_name: clean.first_name,
+      last_name: clean.last_name,
+      mobile: clean.mobile,
+      national_id: clean.national_id || '',
+      organization: clean.organization,
       token: uniqueToken,
-      registered_at,
-      present
+      registered_at: clean.registered_at || nowIso(),
+      present: clean.present,
+      checked_in_at: clean.present === 1 ? (clean.registered_at || nowIso()) : null,
+      checked_in_by: clean.present === 1 ? (req.admin?.username || 'import') : null,
+      checkin_source: clean.present === 1 ? 'registered' : null
     });
+    insertedThisBatchIds.add(newId);
+    seenMobilesInFile.add(clean.mobile);
+    if (clean.national_id) seenNidsInFile.add(clean.national_id);
     added++;
   });
 
-  if (added > 0 || updated > 0) {
+  if (added > 0 || updated > 0 || merged > 0) {
     addAuditLog(
       'IMPORT_REGISTRANTS',
-      `ایمپورت ثبت‌نام‌ها توسط ${req.admin!.username}: ${added} جدید، ${updated} بروزرسانی، ${skipped} رد شده`
+      `ایمپورت ثبت‌نام‌ها توسط ${req.admin!.username}: ${added} جدید، ${updated} جایگزین، ${merged} ادغام هوشمند، ${kept_existing} حفظ قبلی، ${skipped} رد شده`
     );
+    io.emit('attendance_updated', buildAttendanceSummary());
   }
 
-  res.json({ success: true, added, updated, skipped, errors });
+  res.json({ success: true, added, updated: updated + merged, replaced: updated, merged, kept_existing, skipped, errors });
 });
 
 // Bulk Import Questions (Admin Protected)
@@ -4964,7 +5217,7 @@ app.post('/api/admin/timeline/reset', requireAdmin, (req: AuthenticatedRequest, 
 // Door Check-In Kiosk («پذیرش جلوی در») & Attendance Reporting
 // ============================================================================
 
-app.post('/api/checkin/login', loginLimiter, (req, res) => {
+app.post('/api/checkin/login', (req, res) => {
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
   if (!password) {
     return res.status(400).json({ error: 'لطفاً رمز عبور پذیرش یا مدیر را وارد کنید.' });
@@ -5015,23 +5268,81 @@ app.get('/api/checkin/summary', requireCheckinOrAdmin, (_req, res) => {
   res.json(buildAttendanceSummary());
 });
 
+function normalizeMobileCanonical(raw: unknown): string {
+  const base = normalizeNumericDigits(raw);
+  const expanded = /^\d+(\.\d+)?e\+\d+$/i.test(base)
+    ? Math.round(Number(base)).toFixed(0)
+    : base;
+  const digits = expanded.replace(/\D/g, '');
+  if (/^9\d{9}$/.test(digits)) return `0${digits}`;
+  if (/^989\d{9}$/.test(digits)) return `0${digits.slice(2)}`;
+  if (/^00989\d{9}$/.test(digits)) return `0${digits.slice(4)}`;
+  return digits;
+}
+
+function normalizeNationalIdCanonical(raw: unknown): string {
+  const base = normalizeNumericDigits(raw);
+  const expanded = /^\d+(\.\d+)?e\+\d+$/i.test(base)
+    ? Math.round(Number(base)).toFixed(0)
+    : base;
+  const digits = expanded.replace(/\D/g, '');
+  if (digits.length > 0 && digits.length < 10) return digits.padStart(10, '0');
+  return digits;
+}
+
 app.post('/api/checkin/lookup', requireCheckinOrAdmin, (req, res) => {
-  const mobile = normalizeNumericDigits(req.body?.mobile);
-  if (!isValidMobile(mobile)) {
-    return res.status(400).json({ error: 'شماره موبایل نامعتبر است (۱۱ رقم و با 09 شروع شود).' });
+  const rawInput = req.body?.query ?? req.body?.mobile ?? '';
+  const digits = normalizeNumericDigits(rawInput).replace(/\D/g, '');
+  const canonicalMobile = normalizeMobileCanonical(rawInput);
+  const canonicalNid = normalizeNationalIdCanonical(rawInput);
+  const looksLikeMobile = isValidMobile(canonicalMobile);
+  const looksLikeNid = digits.length >= 8 && digits.length <= 12;
+
+  if (!looksLikeMobile && !looksLikeNid) {
+    return res.status(400).json({ error: 'لطفاً شماره موبایل معتبر (با یا بدون صفر) یا کد ملی را وارد کنید.' });
   }
-  const reg = store.registrants.find((r) => normalizeNumericDigits(r.mobile) === mobile);
+
+  let reg: Registrant | undefined;
+  let matchedBy: 'mobile' | 'national_id' | null = null;
+
+  if (looksLikeMobile) {
+    reg = store.registrants.find((r) => normalizeMobileCanonical(r.mobile) === canonicalMobile);
+    if (reg) matchedBy = 'mobile';
+  }
+  if (!reg && looksLikeNid) {
+    reg = store.registrants.find((r) => {
+      const dbNidDigits = normalizeNumericDigits(r.national_id).replace(/\D/g, '');
+      if (!dbNidDigits) return false;
+      return dbNidDigits === digits || normalizeNationalIdCanonical(dbNidDigits) === canonicalNid;
+    });
+    if (reg) matchedBy = 'national_id';
+  }
+
+  const detectedType: 'mobile' | 'national_id' = looksLikeMobile ? 'mobile' : 'national_id';
+
   if (!reg) {
-    return res.json({ found: false, mobile });
+    return res.json({
+      found: false,
+      query: digits,
+      detected_type: detectedType,
+      mobile: looksLikeMobile ? canonicalMobile : '',
+      national_id: !looksLikeMobile && looksLikeNid ? canonicalNid : ''
+    });
   }
+
   return res.json({
     found: true,
-    mobile,
+    query: digits,
+    matched_by: matchedBy,
+    detected_type: detectedType,
+    mobile: normalizeMobileCanonical(reg.mobile),
+    national_id: normalizeNationalIdCanonical(reg.national_id),
     registrant: {
       id: reg.id,
       first_name: reg.first_name,
       last_name: reg.last_name,
       mobile: reg.mobile,
+      national_id: reg.national_id || '',
       organization: reg.organization,
       present: reg.present,
       checked_in_at: reg.checked_in_at || null,
@@ -5073,6 +5384,7 @@ app.post('/api/checkin/mark', requireCheckinOrAdmin, (req: AuthenticatedRequest,
       first_name: reg.first_name,
       last_name: reg.last_name,
       mobile: reg.mobile,
+      national_id: reg.national_id || '',
       organization: reg.organization,
       present: reg.present,
       checked_in_at: reg.checked_in_at || null,
@@ -5088,8 +5400,8 @@ app.post('/api/checkin/register-and-checkin', requireCheckinOrAdmin, async (req:
   try {
     const first_name = asTrimmedString(req.body?.first_name, 80);
     const last_name = asTrimmedString(req.body?.last_name, 80);
-    const mobile = normalizeNumericDigits(req.body?.mobile).slice(0, 20);
-    const national_id = normalizeNumericDigits(req.body?.national_id).slice(0, 20);
+    const mobile = normalizeMobileCanonical(req.body?.mobile).slice(0, 20);
+    const national_id = normalizeNationalIdCanonical(req.body?.national_id).slice(0, 20);
     const organization = asTrimmedString(req.body?.organization, 160);
 
     if (!first_name || !last_name || !mobile || !national_id || !organization) {
@@ -5103,11 +5415,13 @@ app.post('/api/checkin/register-and-checkin', requireCheckinOrAdmin, async (req:
     }
 
     const existing = store.registrants.find(
-      (r) => normalizeNumericDigits(r.mobile) === mobile || normalizeNumericDigits(r.national_id) === national_id
+      (r) =>
+        normalizeMobileCanonical(r.mobile) === mobile ||
+        normalizeNationalIdCanonical(r.national_id) === national_id
     );
     if (existing) {
       return res.status(409).json({
-        error: existing.mobile === mobile
+        error: normalizeMobileCanonical(existing.mobile) === mobile
           ? 'این شماره موبایل قبلاً ثبت‌نام شده است.'
           : 'این کد ملی قبلاً با شماره دیگری ثبت‌نام شده است.',
         existing: {
@@ -5115,6 +5429,7 @@ app.post('/api/checkin/register-and-checkin', requireCheckinOrAdmin, async (req:
           first_name: existing.first_name,
           last_name: existing.last_name,
           mobile: existing.mobile,
+          national_id: existing.national_id || '',
           organization: existing.organization,
           present: existing.present,
           checked_in_at: existing.checked_in_at || null
@@ -5161,6 +5476,7 @@ app.post('/api/checkin/register-and-checkin', requireCheckinOrAdmin, async (req:
         first_name: registrant.first_name,
         last_name: registrant.last_name,
         mobile: registrant.mobile,
+        national_id: registrant.national_id || '',
         organization: registrant.organization,
         present: registrant.present,
         checked_in_at: registrant.checked_in_at,

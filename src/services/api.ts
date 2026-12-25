@@ -259,9 +259,32 @@ export const api = {
     const res = await axios.post('/api/admin/backup/import', backupPayload);
     return res.data;
   },
-  importRegistrants: async (rows: any[]) => {
-    const res = await axios.post('/api/admin/registrants/import', { rows });
-    return res.data as { success: boolean; added: number; updated: number; skipped: number; errors: string[] };
+  previewImportRegistrants: async (rows: any[]) => {
+    const res = await axios.post('/api/admin/registrants/import/preview', { rows });
+    return res.data;
+  },
+  importRegistrants: async (
+    rows: any[],
+    options?: {
+      resolutions?: Record<string, 'keep_existing' | 'use_new' | 'smart_merge'>;
+      default_duplicate_action?: 'keep_existing' | 'use_new' | 'smart_merge';
+    }
+  ) => {
+    const res = await axios.post('/api/admin/registrants/import', {
+      rows,
+      resolutions: options?.resolutions || {},
+      default_duplicate_action: options?.default_duplicate_action || 'smart_merge'
+    });
+    return res.data as {
+      success: boolean;
+      added: number;
+      updated: number;
+      replaced?: number;
+      merged?: number;
+      kept_existing?: number;
+      skipped: number;
+      errors: string[];
+    };
   },
   importQuestions: async (rows: any[]) => {
     const res = await axios.post('/api/admin/questions/import', { rows });
@@ -464,8 +487,8 @@ export const api = {
     const res = await axios.get('/api/checkin/summary');
     return res.data;
   },
-  lookupCheckinMobile: async (mobile: string) => {
-    const res = await axios.post('/api/checkin/lookup', { mobile });
+  lookupCheckinMobile: async (query: string) => {
+    const res = await axios.post('/api/checkin/lookup', { query, mobile: query });
     return res.data;
   },
   markCheckin: async (registrant_id: number, present = true) => {

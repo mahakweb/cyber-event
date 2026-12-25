@@ -19,7 +19,13 @@ function unescapeFormulaPrefix(val: string): string {
 function formatCellValue(val: unknown): string {
   if (val === null || val === undefined) return '';
   if (val instanceof Date && !Number.isNaN(val.getTime())) {
-    return val.toISOString().replace('T', ' ').slice(0, 19);
+    return val.toISOString();
+  }
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return '';
+    // Avoid scientific notation for large integer IDs / mobiles / national IDs
+    if (Number.isInteger(val)) return val.toFixed(0);
+    return String(val);
   }
   return unescapeFormulaPrefix(String(val).trim());
 }
@@ -154,26 +160,41 @@ export async function parseTableFile(file: File): Promise<Record<string, string>
     .filter((rec) => Object.values(rec).some((v) => v !== ''));
 }
 
+function normalizeHeaderKey(raw: string): string {
+  return String(raw ?? '')
+    .replace(/^\uFEFF/, '')
+    .replace(/[\u200c\u200d\u200e\u200f]/g, '')
+    .replace(/[_\-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
 function pickField(record: Record<string, string>, keys: string[]): string {
   const normalizedKeys = new Map<string, string>();
   for (const [k, v] of Object.entries(record)) {
-    normalizedKeys.set(k.replace(/\s+/g, ' ').trim().toLowerCase(), v);
+    normalizedKeys.set(normalizeHeaderKey(k), v);
   }
   for (const key of keys) {
-    const found = normalizedKeys.get(key.replace(/\s+/g, ' ').trim().toLowerCase());
+    const found = normalizedKeys.get(normalizeHeaderKey(key));
     if (found !== undefined && found !== '') return found.trim();
   }
   return '';
 }
 
 function parseBoolFlag(raw: string): number {
-  const norm = normalizeDigits(raw).trim().toLowerCase();
-  if (['1', 'true', 'yes', 'حاضر', 'فعال', 'بله', 'checked', 'present'].includes(norm)) return 1;
+  const norm = normalizeHeaderKey(normalizeDigits(raw));
+  if (['1', 'true', 'yes', 'حاضر', 'حاضر در سالن', 'فعال', 'بله', 'checked', 'present', 'ok'].includes(norm)) return 1;
   return 0;
 }
 
 export function normalizeIranMobile(raw: string): string {
-  const digits = normalizeDigits(raw).replace(/\D/g, '');
+  const cleaned = normalizeDigits(raw).trim();
+  // Convert accidental Excel scientific notation (e.g., 9.16847E+09)
+  const expanded = /^\d+(\.\d+)?e\+\d+$/i.test(cleaned)
+    ? Math.round(Number(cleaned)).toFixed(0)
+    : cleaned;
+  const digits = expanded.replace(/\D/g, '');
   if (/^9\d{9}$/.test(digits)) return `0${digits}`;
   if (/^989\d{9}$/.test(digits)) return `0${digits.slice(2)}`;
   if (/^00989\d{9}$/.test(digits)) return `0${digits.slice(4)}`;
@@ -181,23 +202,81 @@ export function normalizeIranMobile(raw: string): string {
 }
 
 export function normalizeNationalId(raw: string): string {
-  const digits = normalizeDigits(raw).replace(/\D/g, '');
+  const cleaned = normalizeDigits(raw).trim();
+  const expanded = /^\d+(\.\d+)?e\+\d+$/i.test(cleaned)
+    ? Math.round(Number(cleaned)).toFixed(0)
+    : cleaned;
+  const digits = expanded.replace(/\D/g, '');
   if (digits.length > 0 && digits.length < 10) {
     return digits.padStart(10, '0');
   }
   return digits;
 }
 
+/**
+ * Normalizes mixed date formats from legacy XLSX & newer Excel-saved CSV exports:
+ * - ISO timestamps
+ * - YYYY-MM-DD HH:mm(:ss)
+ * - MM/DD/YYYY HH:mm(:ss) and DD/MM/YYYY HH:mm(:ss)
+ * - Excel serial date numbers
+ */
+export function normalizeImportDate(raw: string): string {
+  const s = normalizeDigits(raw).trim();
+  if (!s) return '';
+
+  // Excel serial date (roughly 2000-01-01 to 2100-01-01)
+  if (/^\d{4,5}(\.\d+)?$/.test(s)) {
+    const serial = Number(s);
+    if (serial > 30000 && serial < 70000) {
+      const utcMs = Math.round((serial - 25569) * 86400 * 1000);
+      const d = new Date(utcMs);
+      if (!Number.isNaN(d.getTime())) return d.toISOString();
+    }
+  }
+
+  // ISO format
+  if (/^\d{4}-\d{2}-\d{2}T/.test(s)) {
+    const d = new Date(s);
+    if (!Number.isNaN(d.getTime())) return d.toISOString();
+  }
+
+  // YYYY-MM-DD or YYYY/MM/DD with optional HH:mm(:ss)
+  const ymd = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/);
+  if (ymd) {
+    const [, y, mo, da, hh = '0', mm = '0', ss = '0'] = ymd;
+    const d = new Date(Number(y), Number(mo) - 1, Number(da), Number(hh), Number(mm), Number(ss));
+    if (!Number.isNaN(d.getTime())) return d.toISOString();
+  }
+
+  // MM/DD/YYYY or DD/MM/YYYY with optional HH:mm(:ss)
+  const slash = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/);
+  if (slash) {
+    const [, aStr, bStr, yStr, hh = '0', mm = '0', ss = '0'] = slash;
+    const a = Number(aStr);
+    const b = Number(bStr);
+    // If first number > 12, it must be day (DD/MM/YYYY); otherwise assume MM/DD/YYYY (Excel CSV default)
+    const month = a > 12 ? b : a;
+    const day = a > 12 ? a : b;
+    const d = new Date(Number(yStr), month - 1, day, Number(hh), Number(mm), Number(ss));
+    if (!Number.isNaN(d.getTime())) return d.toISOString();
+  }
+
+  const parsed = Date.parse(s);
+  if (!Number.isNaN(parsed)) return new Date(parsed).toISOString();
+  return s;
+}
+
 export function mapRegistrantRows(records: Record<string, string>[]) {
   return records.map((r) => ({
-    first_name: pickField(r, ['نام', 'first_name', 'firstname', 'first name']),
-    last_name: pickField(r, ['نام خانوادگی', 'last_name', 'lastname', 'last name']),
-    mobile: normalizeIranMobile(pickField(r, ['موبایل', 'شماره موبایل', 'تلفن همراه', 'mobile', 'phone'])),
-    national_id: normalizeNationalId(pickField(r, ['کد ملی', 'کدملی', 'national_id', 'nationalid', 'national id'])),
-    organization: pickField(r, ['سازمان', 'سازمان / دستگاه', 'دستگاه', 'اداره', 'organization', 'org']),
-    token: pickField(r, ['کد بلیت', 'کد پیگیری', 'توکن', 'token']),
-    registered_at: pickField(r, ['تاریخ ثبت‌نام', 'تاریخ ثبت نام', 'registered_at']),
-    present: parseBoolFlag(pickField(r, ['حضور', 'وضعیت حضور', 'present']))
+    source_id: pickField(r, ['شناسه', 'ردیف', 'id', 'user_id', 'registrant_id']),
+    first_name: pickField(r, ['نام', 'first_name', 'firstname', 'first name', 'name']),
+    last_name: pickField(r, ['نام خانوادگی', 'نام‌خانوادگی', 'last_name', 'lastname', 'last name', 'family']),
+    mobile: normalizeIranMobile(pickField(r, ['موبایل', 'شماره موبایل', 'تلفن همراه', 'تلفن', 'شماره تلفن', 'mobile', 'phone', 'tel'])),
+    national_id: normalizeNationalId(pickField(r, ['کد ملی', 'کدملی', 'national_id', 'nationalid', 'national id', 'nid'])),
+    organization: pickField(r, ['سازمان', 'سازمان / دستگاه', 'دستگاه', 'اداره', 'ارگان', 'organization', 'org']),
+    token: pickField(r, ['کد بلیت', 'کد پیگیری', 'توکن', 'token', 'ticket', 'ticket_code']),
+    registered_at: normalizeImportDate(pickField(r, ['تاریخ ثبت‌نام', 'تاریخ ثبت نام', 'زمان ثبت نام', 'registered_at', 'created_at', 'date'])),
+    present: parseBoolFlag(pickField(r, ['حضور', 'وضعیت حضور', 'وضعیت', 'present', 'status', 'attended']))
   }));
 }
 
