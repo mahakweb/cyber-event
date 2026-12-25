@@ -164,9 +164,27 @@ function maskMobile(mobile: string): string {
   return `${safe.slice(0, 4)}***${safe.slice(-4)}`;
 }
 
+function getQuestionNumberMap(): Map<number, number> {
+  const ordered = [...store.questions].sort((a, b) => a.order_index - b.order_index || a.id - b.id);
+  const map = new Map<number, number>();
+  ordered.forEach((q, idx) => {
+    map.set(q.id, idx + 1);
+  });
+  return map;
+}
+
 function getPublicSettings(): EventSettings {
   return {
     ...store.settings,
+    winner_rank_label: (store.settings.winner_rank_label || '').trim() || 'سوال',
+    show_nav_timeline: store.settings.show_nav_timeline ?? 1,
+    nav_timeline_label: (store.settings.nav_timeline_label || '').trim() || 'سین جلسه',
+    timeline_active: store.settings.timeline_active ?? 1,
+    timeline_title: (store.settings.timeline_title || '').trim() || 'سین جلسه و زمان‌بندی برنامه',
+    timeline_subtitle: (store.settings.timeline_subtitle || '').trim() || 'برنامه گام‌به‌گام رویداد هفته ملی امنیت سایبری',
+    timeline_current_index: typeof store.settings.timeline_current_index === 'number' ? store.settings.timeline_current_index : 0,
+    registration_open: store.settings.registration_open ?? 1,
+    registration_closed_message: (store.settings.registration_closed_message || '').trim() || 'مهلت ثبت‌نام رویداد به پایان رسیده است.',
     current_question_winner: store.settings.current_question_winner
       ? {
           ...store.settings.current_question_winner,
@@ -231,16 +249,25 @@ interface EventSettings {
   current_question_ends_at: string | null;
   current_question_winner: any | null;
   digit_animation_speed: number;
+  winner_rank_label: string;
   show_nav_home: number;
   show_nav_competition: number;
   show_nav_draw: number;
   show_nav_ticket: number;
   show_nav_presentation: number;
+  show_nav_timeline: number;
   nav_home_label: string;
   nav_competition_label: string;
   nav_draw_label: string;
   nav_ticket_label: string;
   nav_presentation_label: string;
+  nav_timeline_label: string;
+  timeline_active: number;
+  timeline_title: string;
+  timeline_subtitle: string;
+  timeline_current_index: number;
+  registration_open: number;
+  registration_closed_message: string;
   presentation_title: string;
   presentation_subtitle: string;
   presentation_active: number;
@@ -251,6 +278,18 @@ interface EventSettings {
   presentation_file_type: '' | 'pdf' | 'pptx';
   presentation_file_pages: number;
   presentation_file_uploaded_at: string | null;
+}
+
+interface TimelineItem {
+  id: number;
+  title: string;
+  description: string;
+  time_label: string;
+  speaker: string;
+  icon: string;
+  action_label: string;
+  action_route: string;
+  order_index: number;
 }
 
 const ALLOWED_HEADER_ICONS = new Set([
@@ -286,6 +325,10 @@ const STRING_SETTING_LIMITS: Record<string, number> = {
   nav_draw_label: 40,
   nav_ticket_label: 40,
   nav_presentation_label: 40,
+  nav_timeline_label: 40,
+  timeline_title: 180,
+  timeline_subtitle: 320,
+  registration_closed_message: 320,
   presentation_title: 180,
   presentation_subtitle: 320,
 };
@@ -316,15 +359,19 @@ function sanitizeSettingsPatch(raw: any): Partial<EventSettings> {
   }
 
   const flagKeys = [
-    'competition_active', 'draw_active', 'presentation_active',
+    'competition_active', 'draw_active', 'presentation_active', 'timeline_active', 'registration_open',
     'allow_repeat_winners', 'allow_winners_to_answer',
-    'show_nav_home', 'show_nav_competition', 'show_nav_draw', 'show_nav_ticket', 'show_nav_presentation'
+    'show_nav_home', 'show_nav_competition', 'show_nav_draw', 'show_nav_ticket', 'show_nav_presentation', 'show_nav_timeline'
   ] as const;
   for (const fk of flagKeys) {
     if (src[fk] !== undefined) {
       const f = asFlag(src[fk]);
       if (f !== null) patch[fk] = f;
     }
+  }
+  if (src.timeline_current_index !== undefined) {
+    const n = asClampedInt(src.timeline_current_index, -1, 500);
+    if (n !== null) patch.timeline_current_index = n;
   }
   if (src.presentation_current_index !== undefined) {
     const n = asClampedInt(src.presentation_current_index, 0, 5000);
@@ -374,6 +421,10 @@ function sanitizeSettingsPatch(raw: any): Partial<EventSettings> {
     const n = asClampedInt(src.digit_animation_speed, 200, 10000);
     if (n !== null) patch.digit_animation_speed = n;
   }
+  if (src.winner_rank_label !== undefined) {
+    const cleaned = asTrimmedString(src.winner_rank_label, 40);
+    patch.winner_rank_label = cleaned || 'سوال';
+  }
 
   return patch;
 }
@@ -394,6 +445,9 @@ interface Registrant {
   token: string;
   registered_at: string;
   present: number;
+  checked_in_at?: string | null;
+  checked_in_by?: string | null;
+  checkin_source?: 'registered' | 'walkin' | null;
 }
 
 interface Question {
@@ -499,16 +553,25 @@ const store = {
     current_question_ends_at: null,
     current_question_winner: null,
     digit_animation_speed: 1500,
+    winner_rank_label: 'سوال',
     show_nav_home: 1,
     show_nav_competition: 0,
     show_nav_draw: 0,
     show_nav_ticket: 1,
     show_nav_presentation: 1,
+    show_nav_timeline: 1,
     nav_home_label: 'ثبت‌نام رویداد',
     nav_competition_label: 'مسابقه آنلاین',
     nav_draw_label: 'قرعه‌کشی زنده',
     nav_ticket_label: 'پیگیری بلیت',
     nav_presentation_label: 'ارائه کلیدی',
+    nav_timeline_label: 'سین جلسه',
+    timeline_active: 1,
+    timeline_title: 'سین جلسه و زمان‌بندی برنامه',
+    timeline_subtitle: 'برنامه گام‌به‌گام رویداد هفته ملی امنیت سایبری',
+    timeline_current_index: 0,
+    registration_open: 1,
+    registration_closed_message: 'مهلت ثبت‌نام رویداد به پایان رسیده است.',
     presentation_title: 'امنیت سایبری در دستگاه‌های اجرایی',
     presentation_subtitle: 'نشست مدیران، کارشناسان فناوری اطلاعات و حراست — هفته ملی امنیت سایبری ۱۴۰۵',
     presentation_active: 1,
@@ -520,6 +583,7 @@ const store = {
     presentation_file_pages: 0,
     presentation_file_uploaded_at: null
   } as EventSettings,
+  checkin_passcode_hash: '' as string,
   admin_users: [] as AdminUser[],
   registrants: [] as Registrant[],
   questions: [] as Question[],
@@ -527,7 +591,8 @@ const store = {
   competition_answers: [] as CompetitionAnswer[],
   winners: [] as Winner[],
   audit_logs: [] as AuditLog[],
-  presentation_slides: [] as PresentationSlide[]
+  presentation_slides: [] as PresentationSlide[],
+  timeline_items: [] as TimelineItem[]
 };
 
 const seq = {
@@ -538,7 +603,8 @@ const seq = {
   competition_answers: 1,
   winners: 1,
   audit_logs: 1,
-  presentation_slides: 1
+  presentation_slides: 1,
+  timeline_items: 1
 };
 
 // In-memory hashed admin sessions (never written raw to disk)
@@ -581,7 +647,52 @@ setInterval(() => {
   for (const [key, sess] of adminSessions.entries()) {
     if (now > sess.expiresAt) adminSessions.delete(key);
   }
+  for (const [key, sess] of checkinSessions.entries()) {
+    if (now > sess.expiresAt) checkinSessions.delete(key);
+  }
 }, 60 * 60 * 1000).unref?.();
+
+// In-memory hashed receptionist/door check-in sessions
+const checkinSessions = new Map<string, { label: string; createdAt: number; expiresAt: number }>();
+
+function createCheckinSession(label: string): string {
+  const rawToken = crypto.randomBytes(32).toString('hex');
+  const tokenHash = sha256Hex(rawToken);
+  checkinSessions.set(tokenHash, {
+    label,
+    createdAt: Date.now(),
+    expiresAt: Date.now() + SESSION_TTL_MS
+  });
+  return rawToken;
+}
+
+function getCheckinOperatorFromRequest(req: Request): { role: 'admin' | 'checkin'; label: string; tokenHash: string } | null {
+  const admin = getAdminFromRequest(req);
+  if (admin) {
+    return { role: 'admin', label: admin.username, tokenHash: admin.tokenHash };
+  }
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) return null;
+  const rawToken = authHeader.slice(7).trim();
+  if (rawToken.length < 32 || rawToken.length > 256) return null;
+  const tokenHash = sha256Hex(rawToken);
+  const sess = checkinSessions.get(tokenHash);
+  if (!sess) return null;
+  if (Date.now() > sess.expiresAt) {
+    checkinSessions.delete(tokenHash);
+    return null;
+  }
+  return { role: 'checkin', label: sess.label, tokenHash };
+}
+
+function normalizeNumericDigits(raw: unknown): string {
+  if (raw === null || raw === undefined) return '';
+  return String(raw)
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 1776))
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 1632))
+    .replace(/[\s\-()]/g, '')
+    .trim();
+}
 
 function recomputeSequences() {
   const maxId = (arr: { id?: number }[]) =>
@@ -595,6 +706,175 @@ function recomputeSequences() {
   seq.winners = maxId(store.winners) + 1;
   seq.audit_logs = maxId(store.audit_logs) + 1;
   seq.presentation_slides = maxId(store.presentation_slides) + 1;
+  seq.timeline_items = maxId(store.timeline_items) + 1;
+}
+
+const ALLOWED_TIMELINE_ICONS = new Set([
+  'shield', 'ticket', 'trophy', 'gift', 'settings', 'home', 'monitor', 'users',
+  'database', 'file-text', 'calendar', 'clock', 'map-pin', 'user', 'award',
+  'sparkles', 'building', 'presentation', 'layers', 'lock', 'compass', 'target',
+  'activity', 'book-open', 'cpu', 'network', 'list', 'check-circle', 'mic',
+  'coffee', 'flag', 'play'
+]);
+
+const ALLOWED_TIMELINE_INTERNAL_ROUTES = new Set([
+  '', 'home', 'competition', 'draw', 'presentation', 'ticket-search'
+]);
+
+function sanitizeTimelineActionRoute(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (ALLOWED_TIMELINE_INTERNAL_ROUTES.has(trimmed)) return trimmed;
+  const safeExternal = sanitizeHttpUrl(trimmed);
+  return safeExternal || '';
+}
+
+function sanitizeTimelineItemInput(raw: unknown, existing?: TimelineItem): Omit<TimelineItem, 'id'> {
+  const src = sanitizePlainObject<Record<string, any>>(raw);
+  const title = asTrimmedString(src.title, 120) ?? existing?.title ?? 'بخش جدید';
+  const description = asTrimmedString(src.description, 420) ?? existing?.description ?? '';
+  const time_label = asTrimmedString(src.time_label, 48) ?? existing?.time_label ?? '';
+  const speaker = asTrimmedString(src.speaker, 100) ?? existing?.speaker ?? '';
+  const rawIcon = typeof src.icon === 'string' ? src.icon.trim() : '';
+  const icon = ALLOWED_TIMELINE_ICONS.has(rawIcon) ? rawIcon : (existing?.icon || 'clock');
+  const action_label = asTrimmedString(src.action_label, 50) ?? existing?.action_label ?? '';
+  const action_route = src.action_route !== undefined
+    ? sanitizeTimelineActionRoute(src.action_route)
+    : (existing?.action_route ?? '');
+  const order_index = src.order_index !== undefined
+    ? (asClampedInt(src.order_index, 1, 500) ?? existing?.order_index ?? store.timeline_items.length + 1)
+    : (existing?.order_index ?? store.timeline_items.length + 1);
+
+  return {
+    title,
+    description,
+    time_label,
+    speaker,
+    icon,
+    action_label: action_route ? action_label : '',
+    action_route,
+    order_index
+  };
+}
+
+function buildDefaultTimelineItems(): TimelineItem[] {
+  return [
+    {
+      id: 1,
+      title: 'تلاوت قرآن کریم، سرود ملی و کلیپ فرمایشات رهبر شهید',
+      description: 'آغاز رسمی همایش با تلاوت آیاتی از کلام‌الله مجید، پخش سرود ملی و کلیپ فرمایشات رهبر شهید',
+      time_label: 'بخش ۱',
+      speaker: 'آغاز رسمی مراسم',
+      icon: 'book-open',
+      action_label: '',
+      action_route: '',
+      order_index: 1
+    },
+    {
+      id: 2,
+      title: 'معرفی زیست‌بوم امنیت سایبری',
+      description: 'آشنایی با اجزا، ظرفیت‌ها و ساختار زیست‌بوم امنیت سایبری',
+      time_label: 'بخش ۲',
+      speaker: 'دبیرخانه رویداد',
+      icon: 'shield',
+      action_label: '',
+      action_route: '',
+      order_index: 2
+    },
+    {
+      id: 3,
+      title: 'ارائه شرکت فناوری یک',
+      description: 'معرفی راهکارها، تجربیات و دستاوردهای تخصصی شرکت فناوری اول',
+      time_label: 'بخش ۳',
+      speaker: 'شرکت فناوری یک',
+      icon: 'presentation',
+      action_label: 'مشاهده ارائه',
+      action_route: 'presentation',
+      order_index: 3
+    },
+    {
+      id: 4,
+      title: 'ارائه شرکت فناوری دو',
+      description: 'تشریح خدمات نوین و فناوری‌های کاربردی در حوزه امنیت توسط شرکت فناوری دوم',
+      time_label: 'بخش ۴',
+      speaker: 'شرکت فناوری دو',
+      icon: 'cpu',
+      action_label: '',
+      action_route: '',
+      order_index: 4
+    },
+    {
+      id: 5,
+      title: 'شعرخوانی و سرود مناسبتی',
+      description: 'اجرای بخش فرهنگی، شعرخوانی و سرود ویژه هفته ملی امنیت سایبری',
+      time_label: 'بخش ۵',
+      speaker: 'بخش فرهنگی مراسم',
+      icon: 'mic',
+      action_label: '',
+      action_route: '',
+      order_index: 5
+    },
+    {
+      id: 6,
+      title: 'سخنرانی ویژه',
+      description: 'بیانات سخنران ویژه نشست پیرامون راهبردها و اولویت‌های امنیت سایبری',
+      time_label: 'بخش ۶',
+      speaker: 'سخنران ویژه',
+      icon: 'award',
+      action_label: '',
+      action_route: '',
+      order_index: 6
+    },
+    {
+      id: 7,
+      title: 'جمع‌بندی نهایی',
+      description: 'مرور محورهای کلیدی نشست و جمع‌بندی نهایی برنامه‌ها',
+      time_label: 'بخش ۷',
+      speaker: 'هیئت برگزارکننده',
+      icon: 'check-circle',
+      action_label: '',
+      action_route: '',
+      order_index: 7
+    },
+    {
+      id: 8,
+      title: 'مسابقه آنلاین',
+      description: 'برگزاری مسابقه جذاب و همزمان با شرکت‌کنندگان و معرفی برگزیدگان',
+      time_label: 'بخش ۸',
+      speaker: 'ویژه تمامی حاضرین',
+      icon: 'trophy',
+      action_label: 'ورود به مسابقه',
+      action_route: 'competition',
+      order_index: 8
+    }
+  ];
+}
+
+function getSortedTimelineItems(): TimelineItem[] {
+  return [...store.timeline_items].sort((a, b) => a.order_index - b.order_index || a.id - b.id);
+}
+
+function clampTimelineIndex(raw: number, total: number): number {
+  if (!Number.isFinite(raw)) return 0;
+  return Math.max(-1, Math.min(total, Math.round(raw)));
+}
+
+function getPublicTimelinePayload() {
+  const items = getSortedTimelineItems();
+  const rawIdx = typeof store.settings.timeline_current_index === 'number'
+    ? store.settings.timeline_current_index
+    : 0;
+  const current_index = clampTimelineIndex(rawIdx, items.length);
+  return {
+    items,
+    current_index,
+    completed_all: items.length > 0 && current_index >= items.length,
+    title: (store.settings.timeline_title || '').trim() || 'سین جلسه و زمان‌بندی برنامه',
+    subtitle: (store.settings.timeline_subtitle || '').trim() || 'برنامه گام‌به‌گام رویداد هفته ملی امنیت سایبری',
+    active: store.settings.timeline_active ?? 1,
+    updated_at: Date.now()
+  };
 }
 
 const ALLOWED_SLIDE_LAYOUTS = new Set<SlideLayout>(SLIDE_LAYOUT_OPTIONS.map((o) => o.value));
@@ -767,6 +1047,7 @@ function buildBackupPayload() {
     seq: { ...seq },
     data: {
       settings: store.settings,
+      checkin_passcode_hash: store.checkin_passcode_hash || '',
       admin_users: store.admin_users,
       registrants: store.registrants,
       questions: store.questions,
@@ -774,7 +1055,8 @@ function buildBackupPayload() {
       competition_answers: store.competition_answers,
       winners: store.winners,
       audit_logs: store.audit_logs,
-      presentation_slides: store.presentation_slides
+      presentation_slides: store.presentation_slides,
+      timeline_items: store.timeline_items
     }
   };
 }
@@ -831,7 +1113,8 @@ function applyImportedPayload(raw: any): {
     'competition_answers',
     'winners',
     'audit_logs',
-    'presentation_slides'
+    'presentation_slides',
+    'timeline_items'
   ].some((k) => k in src);
 
   if (!hasRecognizedKey) {
@@ -849,6 +1132,9 @@ function applyImportedPayload(raw: any): {
   if (src.settings && typeof src.settings === 'object' && !Array.isArray(src.settings)) {
     const cleanPatch = sanitizeSettingsPatch(src.settings);
     store.settings = { ...store.settings, ...cleanPatch };
+  }
+  if (typeof src.checkin_passcode_hash === 'string') {
+    store.checkin_passcode_hash = src.checkin_passcode_hash;
   }
 
   let adminsChanged = false;
@@ -872,6 +1158,14 @@ function applyImportedPayload(raw: any): {
     store.presentation_slides = slidesRaw.map((sl, idx) => ({
       id: typeof sl.id === 'number' && Number.isSafeInteger(sl.id) && sl.id > 0 ? sl.id : idx + 1,
       ...sanitizeSlideInput(sl),
+    }));
+  }
+  if (src.timeline_items !== undefined) {
+    const itemsRaw = ensureArray(src.timeline_items, 'timeline_items');
+    store.timeline_items = itemsRaw.map((it, idx) => ({
+      id: typeof it.id === 'number' && Number.isSafeInteger(it.id) && it.id > 0 ? it.id : idx + 1,
+      ...sanitizeTimelineItemInput(it),
+      order_index: typeof it.order_index === 'number' ? it.order_index : idx + 1,
     }));
   }
 
@@ -1106,6 +1400,16 @@ if (store.presentation_slides.length === 0) {
   persistStore();
 }
 
+// Seed default 6-step event timeline if none stored yet
+if (store.timeline_items.length === 0) {
+  store.timeline_items = buildDefaultTimelineItems();
+  seq.timeline_items = store.timeline_items.reduce((m, t) => Math.max(m, t.id), 0) + 1;
+  if (typeof store.settings.timeline_current_index !== 'number') {
+    store.settings.timeline_current_index = 0;
+  }
+  persistStore();
+}
+
 if (!fs.existsSync(DB_FILE)) {
   persistStore();
 }
@@ -1208,6 +1512,7 @@ const ticketLimiter = createRateLimiter({
 
 interface AuthenticatedRequest extends Request {
   admin?: { username: string; tokenHash: string };
+  checkinOperator?: { role: 'admin' | 'checkin'; label: string; tokenHash: string };
 }
 
 function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction) {
@@ -1217,6 +1522,49 @@ function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFuncti
   }
   req.admin = admin;
   next();
+}
+
+function requireCheckinOrAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  const operator = getCheckinOperatorFromRequest(req);
+  if (!operator) {
+    return res.status(401).json({ error: 'برای دسترسی به بخش پذیرش باید با رمز پذیرش یا حساب مدیریت وارد شوید.' });
+  }
+  req.checkinOperator = operator;
+  next();
+}
+
+function buildAttendanceSummary() {
+  const total_registered = store.registrants.length;
+  const presentRegs = store.registrants.filter((r) => r.present === 1);
+  const present_count = presentRegs.length;
+  const walkin_count = presentRegs.filter((r) => r.checkin_source === 'walkin').length;
+  const pre_registered_present = present_count - walkin_count;
+  const absent_count = Math.max(0, total_registered - present_count);
+
+  const recent_checkins = [...presentRegs]
+    .sort((a, b) => String(b.checked_in_at || b.registered_at || '').localeCompare(String(a.checked_in_at || a.registered_at || '')))
+    .slice(0, 25)
+    .map((r) => ({
+      id: r.id,
+      first_name: r.first_name,
+      last_name: r.last_name,
+      mobile: r.mobile,
+      organization: r.organization,
+      present: r.present,
+      checked_in_at: r.checked_in_at || null,
+      checked_in_by: r.checked_in_by || null,
+      checkin_source: r.checkin_source || 'registered',
+      registered_at: r.registered_at
+    }));
+
+  return {
+    total_registered,
+    present_count,
+    pre_registered_present,
+    walkin_count,
+    absent_count,
+    recent_checkins
+  };
 }
 
 const app = express();
@@ -1266,6 +1614,8 @@ let quizTimerHandle: NodeJS.Timeout | null = null;
 let questionTimerHandle: NodeJS.Timeout | null = null;
 let drawRollTimerHandle: NodeJS.Timeout | null = null;
 let activeDrawRoll: { ends_at: string; duration_ms: number; target_mobile: string } | null = null;
+let timedDrawRollHandle: NodeJS.Timeout | null = null;
+let activeTimedDrawRoll: { ends_at: string; duration_ms: number; target_mobile: string } | null = null;
 // Map session_id -> Set of connected socket IDs in competition
 const connectedParticipants = new Map<number, Set<string>>();
 const socketToSession = new Map<string, number>();
@@ -1283,7 +1633,12 @@ function clearCompetitionTimers() {
     clearTimeout(drawRollTimerHandle);
     drawRollTimerHandle = null;
   }
+  if (timedDrawRollHandle) {
+    clearTimeout(timedDrawRollHandle);
+    timedDrawRollHandle = null;
+  }
   activeDrawRoll = null;
+  activeTimedDrawRoll = null;
 }
 
 function getActiveQuestions(): Question[] {
@@ -1920,6 +2275,7 @@ app.put('/api/admin/settings', requireAdmin, (req: AuthenticatedRequest, res) =>
 
   addAuditLog('UPDATE_SETTINGS', `بروزرسانی تنظیمات توسط ${req.admin!.username}`);
   io.emit('settings_updated', getPublicSettings());
+  io.emit('timeline_updated', getPublicTimelinePayload());
   if (store.settings.competition_mode === 'live_question_draw') {
     const activeQuestions = getActiveQuestions();
     const curQ = activeQuestions[store.settings.current_question_index];
@@ -1936,10 +2292,15 @@ app.put('/api/admin/settings', requireAdmin, (req: AuthenticatedRequest, res) =>
 // Register User (public, rate-limited, strict input validation, no token leak on duplicate)
 app.post('/api/register', registerLimiter, async (req, res) => {
   try {
+    if ((store.settings.registration_open ?? 1) !== 1) {
+      const closedMsg = (store.settings.registration_closed_message || '').trim() || 'مهلت ثبت‌نام رویداد به پایان رسیده است.';
+      return res.status(403).json({ error: closedMsg });
+    }
+
     const first_name = asTrimmedString(req.body?.first_name, 80);
     const last_name = asTrimmedString(req.body?.last_name, 80);
-    const mobile = asTrimmedString(req.body?.mobile, 20);
-    const national_id = asTrimmedString(req.body?.national_id, 20);
+    const mobile = normalizeNumericDigits(req.body?.mobile).slice(0, 20);
+    const national_id = normalizeNumericDigits(req.body?.national_id).slice(0, 20);
     const organization = asTrimmedString(req.body?.organization, 160);
 
     if (!first_name || !last_name || !mobile || !national_id || !organization) {
@@ -2161,7 +2522,7 @@ app.post('/api/admin/registrants/bulk-delete', requireAdmin, (req: Authenticated
 });
 
 // Toggle Present Status (Protected)
-app.patch('/api/admin/registrants/:id/present', requireAdmin, (req, res) => {
+app.patch('/api/admin/registrants/:id/present', requireAdmin, (req: AuthenticatedRequest, res) => {
   const id = parsePositiveId(req.params.id);
   if (!id) return res.status(400).json({ error: 'شناسه نامعتبر است.' });
 
@@ -2169,9 +2530,22 @@ app.patch('/api/admin/registrants/:id/present', requireAdmin, (req, res) => {
   const reg = store.registrants.find((r) => r.id === id);
   if (!reg) return res.status(404).json({ error: 'کاربر یافت نشد.' });
 
-  reg.present = flag !== null ? flag : (reg.present === 1 ? 0 : 1);
-  persistStore();
-  res.json({ success: true });
+  const nextPresent = flag !== null ? flag : (reg.present === 1 ? 0 : 1);
+  reg.present = nextPresent;
+  if (nextPresent === 1) {
+    reg.checked_in_at = reg.checked_in_at || nowIso();
+    reg.checked_in_by = req.admin?.username || 'admin';
+    reg.checkin_source = reg.checkin_source || 'registered';
+  } else {
+    reg.checked_in_at = null;
+    reg.checked_in_by = null;
+  }
+  addAuditLog(
+    nextPresent === 1 ? 'CHECKIN_PRESENT' : 'CHECKIN_UNDO',
+    `${nextPresent === 1 ? 'ثبت حضور' : 'لغو حضور'}: ${reg.first_name} ${reg.last_name} (${reg.mobile}) توسط ${req.admin!.username}`
+  );
+  io.emit('attendance_updated', buildAttendanceSummary());
+  res.json({ success: true, registrant: reg, summary: buildAttendanceSummary() });
 });
 
 // Questions Management (Admin Protected)
@@ -2597,6 +2971,109 @@ app.post('/api/admin/competition/draw-current', requireAdmin, (_req, res) => {
   });
 });
 
+function recomputeSessionTotals(sessionIds: Set<number>) {
+  const qPointsMap = new Map(store.questions.map((q) => [q.id, Number(q.points || 0)]));
+  for (const sid of sessionIds) {
+    const session = store.competition_sessions.find((s) => s.id === sid);
+    if (!session) continue;
+    const ansList = store.competition_answers.filter((a) => a.session_id === sid);
+    session.correct_count = ansList.filter((a) => a.is_correct === 1).length;
+    session.incorrect_count = ansList.filter((a) => a.is_correct === 0).length;
+    session.score = ansList.reduce(
+      (acc, a) => acc + (a.is_correct === 1 ? (qPointsMap.get(a.question_id) || 0) : 0),
+      0
+    );
+  }
+}
+
+// Retry Current Live Question: clears answers for this question and returns to 'ready' waiting room (Admin Protected)
+app.post('/api/admin/competition/retry-question', requireAdmin, (req: AuthenticatedRequest, res) => {
+  if (store.settings.competition_mode !== 'live_question_draw') {
+    return res.status(400).json({ error: 'این قابلیت فقط در حالت سوال‌به‌سوال فعال است.' });
+  }
+  if (store.settings.current_question_phase === 'drawing') {
+    return res.status(409).json({ error: 'گردونه قرعه‌کشی در حال چرخش است، کمی صبر کنید.' });
+  }
+  const activeQuestions = getActiveQuestions();
+  const idx = Number(store.settings.current_question_index);
+  if (idx < 0 || idx >= activeQuestions.length) {
+    return res.status(400).json({ error: 'سوال فعالی برای تکرار وجود ندارد.' });
+  }
+  const currentQ = activeQuestions[idx];
+  const affectedSessions = new Set<number>();
+  store.competition_answers = store.competition_answers.filter((a) => {
+    if (a.question_id === currentQ.id) {
+      affectedSessions.add(a.session_id);
+      return false;
+    }
+    return true;
+  });
+  recomputeSessionTotals(affectedSessions);
+  store.settings.current_question_winner = null;
+  addAuditLog('RETRY_LIVE_QUESTION', `تکرار سوال شماره ${idx + 1} توسط ${req.admin!.username} (${affectedSessions.size} پاسخ قبلی پاک شد)`);
+  const payload = prepareLiveQuestionAtIndex(idx);
+  res.json({ success: true, cleared_answers: affectedSessions.size, live_question: payload });
+});
+
+// Swap Current Live Question with another active question and enter 'ready' waiting room (Admin Protected)
+app.post('/api/admin/competition/swap-question', requireAdmin, (req: AuthenticatedRequest, res) => {
+  if (store.settings.competition_mode !== 'live_question_draw') {
+    return res.status(400).json({ error: 'این قابلیت فقط در حالت سوال‌به‌سوال فعال است.' });
+  }
+  if (store.settings.current_question_phase === 'drawing') {
+    return res.status(409).json({ error: 'گردونه قرعه‌کشی در حال چرخش است، کمی صبر کنید.' });
+  }
+  const activeQuestions = getActiveQuestions();
+  const idx = Number(store.settings.current_question_index);
+  if (idx < 0 || idx >= activeQuestions.length) {
+    return res.status(400).json({ error: 'سوال فعالی برای تعویض وجود ندارد.' });
+  }
+  const targetId = parsePositiveId(req.body?.target_question_id);
+  const resetAnswers = req.body?.reset_answers !== false;
+  if (!targetId) {
+    return res.status(400).json({ error: 'شناسه سوال جایگزین نامعتبر است.' });
+  }
+  const currentQ = activeQuestions[idx];
+  const targetQ = store.questions.find((q) => q.id === targetId && q.active === 1);
+  if (!targetQ) {
+    return res.status(404).json({ error: 'سوال جایگزین یافت نشد یا غیرفعال است.' });
+  }
+  if (targetQ.id === currentQ.id) {
+    return res.status(400).json({ error: 'سوال جایگزین نمی‌تواند همان سوال فعلی باشد.' });
+  }
+
+  // Ensure deterministic distinct order_index values before swapping
+  activeQuestions.forEach((q, i) => {
+    q.order_index = i + 1;
+  });
+  const tmpOrder = currentQ.order_index;
+  currentQ.order_index = targetQ.order_index;
+  targetQ.order_index = tmpOrder;
+
+  let clearedCount = 0;
+  if (resetAnswers) {
+    const affectedSessions = new Set<number>();
+    store.competition_answers = store.competition_answers.filter((a) => {
+      if (a.question_id === targetQ.id) {
+        affectedSessions.add(a.session_id);
+        return false;
+      }
+      return true;
+    });
+    clearedCount = affectedSessions.size;
+    recomputeSessionTotals(affectedSessions);
+  }
+
+  store.settings.current_question_winner = null;
+  persistStore();
+  addAuditLog(
+    'SWAP_LIVE_QUESTION',
+    `تعویض سوال شماره ${idx + 1} با سوال شناسه ${targetQ.id} توسط ${req.admin!.username}`
+  );
+  const payload = prepareLiveQuestionAtIndex(idx);
+  res.json({ success: true, cleared_answers: clearedCount, live_question: payload });
+});
+
 // Reset Competition State back to waiting (Admin Protected)
 app.post('/api/admin/competition/reset', requireAdmin, (_req, res) => {
   clearCompetitionTimers();
@@ -2940,7 +3417,23 @@ app.get('/api/admin/draw/eligible', requireAdmin, (_req, res) => {
   res.json(eligible);
 });
 
+app.get('/api/draw/status', (_req, res) => {
+  res.json({
+    active_roll: activeTimedDrawRoll
+      ? {
+          ends_at: activeTimedDrawRoll.ends_at,
+          duration_ms: activeTimedDrawRoll.duration_ms,
+          target_mobile: maskMobile(activeTimedDrawRoll.target_mobile)
+        }
+      : null,
+    server_now: new Date().toISOString()
+  });
+});
+
 app.post('/api/admin/draw/winner', requireAdmin, (_req, res) => {
+  if (activeTimedDrawRoll || timedDrawRollHandle) {
+    return res.status(409).json({ error: 'گردونه قرعه‌کشی در حال چرخش است، لطفاً کمی صبر کنید.' });
+  }
   const allowRepeat = store.settings.allow_repeat_winners === 1;
 
   const eligible = store.competition_sessions
@@ -2966,41 +3459,75 @@ app.post('/api/admin/draw/winner', requireAdmin, (_req, res) => {
     return res.status(400).json({ error: 'هیچ فرد واجد شرایطی برای قرعه‌کشی باقی نمانده است.' });
   }
 
+  const maxPrizes = Number(store.settings.prize_count || 0);
+  if (maxPrizes > 0 && store.winners.length >= maxPrizes) {
+    return res.status(400).json({ error: `سقف تعداد برندگان (${maxPrizes} نفر) تکمیل شده است.` });
+  }
+
   const randomIndex = crypto.randomInt(0, eligible.length);
   const winner = eligible[randomIndex];
-
   const rankCount = store.winners.length + 1;
-  const prizeTitle = `برنده جایزه شماره ${rankCount} هفته امنیت سایبری`;
+  const labelPrefix = (store.settings.winner_rank_label || '').trim() || 'جایزه';
+  const prizeTitle = `برنده ${labelPrefix} ${rankCount}`;
 
-  store.winners.push({
-    id: seq.winners++,
-    registrant_id: winner.registrant_id,
-    rank: rankCount,
-    drawn_at: nowIso(),
-    prize_title: prizeTitle
+  // Start synchronized 11-digit rolling wheel across all clients before revealing winner PII
+  const speedSettingMs = Number(store.settings.digit_animation_speed || 1500);
+  const rollDurationMs = Math.max(2800, Math.min(5500, Math.round(speedSettingMs * 2.5)));
+  const now = new Date();
+  const rollEndsAt = new Date(now.getTime() + rollDurationMs).toISOString();
+
+  activeTimedDrawRoll = {
+    ends_at: rollEndsAt,
+    duration_ms: rollDurationMs,
+    target_mobile: winner.mobile
+  };
+
+  const publicRoll = {
+    ends_at: rollEndsAt,
+    duration_ms: rollDurationMs,
+    target_mobile: maskMobile(winner.mobile)
+  };
+
+  io.emit('draw_roll_started', {
+    draw_roll: publicRoll,
+    server_now: now.toISOString()
   });
 
-  addAuditLog('DRAW_WINNER', `انتخاب برنده: ${winner.first_name} ${winner.last_name} - رتبه ${rankCount}`);
+  timedDrawRollHandle = setTimeout(() => {
+    timedDrawRollHandle = null;
+    activeTimedDrawRoll = null;
 
-  io.emit('winner_selected', {
-    winner: {
+    const drawnAt = nowIso();
+    store.winners.push({
+      id: seq.winners++,
       registrant_id: winner.registrant_id,
-      first_name: winner.first_name,
-      last_name: winner.last_name,
-      organization: winner.organization,
-      mobile: maskMobile(winner.mobile),
       rank: rankCount,
+      drawn_at: drawnAt,
       prize_title: prizeTitle
-    }
-  });
+    });
+    persistStore();
+
+    addAuditLog('DRAW_WINNER', `انتخاب برنده: ${winner.first_name} ${winner.last_name} (${labelPrefix} ${rankCount})`);
+
+    io.emit('winner_selected', {
+      winner: {
+        registrant_id: winner.registrant_id,
+        first_name: winner.first_name,
+        last_name: winner.last_name,
+        organization: winner.organization,
+        mobile: maskMobile(winner.mobile),
+        rank: rankCount,
+        prize_title: prizeTitle,
+        drawn_at: drawnAt
+      }
+    });
+    io.emit('settings_updated', getPublicSettings());
+  }, rollDurationMs);
 
   res.json({
     success: true,
-    winner: {
-      ...winner,
-      rank: rankCount,
-      prize_title: prizeTitle
-    }
+    rolling: true,
+    draw_roll: publicRoll
   });
 });
 
@@ -3061,12 +3588,15 @@ app.post('/api/admin/draw/winners/bulk-delete', requireAdmin, (req: Authenticate
 // Public winners list (masks mobile numbers and omits national_id unless requester is an authenticated admin)
 app.get('/api/draw/winners', (req, res) => {
   const isAdmin = Boolean(getAdminFromRequest(req));
+  const qNumMap = getQuestionNumberMap();
   const winners = [...store.winners]
     .sort((a, b) => a.rank - b.rank)
     .map((w) => {
       const r = store.registrants.find((reg) => reg.id === w.registrant_id);
+      const qNum = w.question_id ? (qNumMap.get(w.question_id) ?? null) : null;
       return {
         ...w,
+        question_number: qNum,
         first_name: r?.first_name ?? '',
         last_name: r?.last_name ?? '',
         organization: r?.organization ?? '',
@@ -3375,6 +3905,424 @@ app.post('/api/admin/draw/winners/import', requireAdmin, (req: AuthenticatedRequ
   }
 
   res.json({ success: true, added, skipped, errors });
+});
+
+// Comprehensive Reports & Analytics API (Admin Protected)
+app.get('/api/admin/reports/overview', requireAdmin, (_req, res) => {
+  const allowRepeat = store.settings.allow_repeat_winners === 1;
+  const orderedQuestions = [...store.questions].sort((a, b) => a.order_index - b.order_index || a.id - b.id);
+  const qNumMap = new Map<number, number>();
+  const qMap = new Map<number, Question>();
+  orderedQuestions.forEach((q, idx) => {
+    qNumMap.set(q.id, idx + 1);
+    qMap.set(q.id, q);
+  });
+
+  const regMap = new Map<number, Registrant>();
+  for (const r of store.registrants) {
+    regMap.set(r.id, r);
+  }
+
+  const sessionMap = new Map<number, CompetitionSession>();
+  for (const s of store.competition_sessions) {
+    sessionMap.set(s.id, s);
+  }
+
+  const enrichedWinners = [...store.winners]
+    .sort((a, b) => a.rank - b.rank)
+    .map((w) => {
+      const r = regMap.get(w.registrant_id);
+      return {
+        ...w,
+        question_number: w.question_id ? (qNumMap.get(w.question_id) ?? null) : null,
+        first_name: r?.first_name ?? '',
+        last_name: r?.last_name ?? '',
+        organization: r?.organization ?? '',
+        mobile: r?.mobile ?? '',
+        national_id: r?.national_id ?? ''
+      };
+    });
+
+  const winnersByRegistrant = new Map<number, typeof enrichedWinners>();
+  const winnerByQuestion = new Map<number, (typeof enrichedWinners)[number]>();
+  for (const w of enrichedWinners) {
+    const arr = winnersByRegistrant.get(w.registrant_id) || [];
+    arr.push(w);
+    winnersByRegistrant.set(w.registrant_id, arr);
+    if (w.question_id && !winnerByQuestion.has(w.question_id)) {
+      winnerByQuestion.set(w.question_id, w);
+    }
+  }
+
+  let totalCorrectAll = 0;
+  let totalWrongAll = 0;
+
+  const questionSummaries = orderedQuestions.map((q, idx) => {
+    const qNumber = idx + 1;
+    const qWinner = winnerByQuestion.get(q.id) || null;
+    const qAnswers = store.competition_answers.filter((a) => a.question_id === q.id);
+
+    const respondents = qAnswers
+      .map((a) => {
+        const session = sessionMap.get(a.session_id);
+        const reg = session ? regMap.get(session.registrant_id) : undefined;
+        if (!session || !reg) return null;
+        const hasWon = (winnersByRegistrant.get(reg.id)?.length || 0) > 0;
+        const isQuestionWinner = Boolean(qWinner && qWinner.registrant_id === reg.id);
+        return {
+          session_id: session.id,
+          registrant_id: reg.id,
+          first_name: reg.first_name,
+          last_name: reg.last_name,
+          mobile: reg.mobile,
+          national_id: reg.national_id,
+          organization: reg.organization || '',
+          selected_answer: a.selected_answer,
+          is_correct: a.is_correct,
+          has_won: hasWon,
+          is_question_winner: isQuestionWinner,
+          eligible: a.is_correct === 1 && (allowRepeat || !hasWon || isQuestionWinner),
+          answered_at: a.answered_at
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+      .sort(
+        (a, b) =>
+          Number(b.is_question_winner) - Number(a.is_question_winner) ||
+          b.is_correct - a.is_correct ||
+          a.answered_at.localeCompare(b.answered_at)
+      );
+
+    const totalAnswered = respondents.length;
+    const correctCount = respondents.filter((r) => r.is_correct === 1).length;
+    const wrongCount = totalAnswered - correctCount;
+    const eligibleCount = respondents.filter((r) => r.is_correct === 1 && (allowRepeat || !r.has_won)).length;
+    const accuracyPercent = totalAnswered > 0 ? Math.round((correctCount / totalAnswered) * 100) : 0;
+
+    totalCorrectAll += correctCount;
+    totalWrongAll += wrongCount;
+
+    return {
+      id: q.id,
+      number: qNumber,
+      text: q.text,
+      type: q.type,
+      options: safeParseOptions(q.options),
+      correct_answer: q.correct_answer,
+      points: q.points,
+      time_limit: q.time_limit,
+      active: q.active,
+      total_answered: totalAnswered,
+      correct_count: correctCount,
+      wrong_count: wrongCount,
+      accuracy_percent: accuracyPercent,
+      eligible_count: eligibleCount,
+      winner: qWinner,
+      respondents
+    };
+  });
+
+  // Aggregate unique participants who answered at least 1 question (or have a session)
+  const answersBySession = new Map<number, CompetitionAnswer[]>();
+  for (const a of store.competition_answers) {
+    const arr = answersBySession.get(a.session_id) || [];
+    arr.push(a);
+    answersBySession.set(a.session_id, arr);
+  }
+
+  const participantsByReg = new Map<
+    number,
+    {
+      registrant_id: number;
+      session_id: number;
+      first_name: string;
+      last_name: string;
+      mobile: string;
+      national_id: string;
+      organization: string;
+      total_answered: number;
+      correct_count: number;
+      wrong_count: number;
+      score: number;
+      accuracy_percent: number;
+      has_won: boolean;
+      won_prizes: string[];
+      status: string;
+      answers: {
+        question_id: number;
+        question_number: number;
+        question_text: string;
+        selected_answer: string;
+        correct_answer: string;
+        is_correct: number;
+        points: number;
+        answered_at: string;
+      }[];
+    }
+  >();
+
+  for (const s of store.competition_sessions) {
+    const reg = regMap.get(s.registrant_id);
+    if (!reg) continue;
+    const sAnswers = answersBySession.get(s.id) || [];
+    const existing = participantsByReg.get(reg.id);
+    const wonList = winnersByRegistrant.get(reg.id) || [];
+
+    const mappedAnswers = sAnswers
+      .map((a) => {
+        const q = qMap.get(a.question_id);
+        return {
+          question_id: a.question_id,
+          question_number: qNumMap.get(a.question_id) ?? 0,
+          question_text: q?.text ?? `سوال #${a.question_id}`,
+          selected_answer: a.selected_answer,
+          correct_answer: q?.correct_answer ?? '',
+          is_correct: a.is_correct,
+          points: a.is_correct === 1 ? Number(q?.points || 0) : 0,
+          answered_at: a.answered_at
+        };
+      })
+      .sort((a, b) => a.question_number - b.question_number || a.answered_at.localeCompare(b.answered_at));
+
+    if (!existing) {
+      const totalAns = mappedAnswers.length;
+      const correctC = mappedAnswers.filter((a) => a.is_correct === 1).length;
+      const wrongC = totalAns - correctC;
+      const score = mappedAnswers.reduce((acc, a) => acc + Number(a.points || 0), 0);
+      participantsByReg.set(reg.id, {
+        registrant_id: reg.id,
+        session_id: s.id,
+        first_name: reg.first_name,
+        last_name: reg.last_name,
+        mobile: reg.mobile,
+        national_id: reg.national_id,
+        organization: reg.organization || '',
+        total_answered: totalAns,
+        correct_count: correctC,
+        wrong_count: wrongC,
+        score,
+        accuracy_percent: totalAns > 0 ? Math.round((correctC / totalAns) * 100) : 0,
+        has_won: wonList.length > 0,
+        won_prizes: wonList.map((w) => w.prize_title),
+        status: s.status,
+        answers: mappedAnswers
+      });
+    } else {
+      // Merge multiple sessions for the same registrant cleanly (latest answer per question wins)
+      const byQ = new Map(existing.answers.map((item) => [item.question_id, item]));
+      for (const ma of mappedAnswers) {
+        byQ.set(ma.question_id, ma);
+      }
+      const merged = [...byQ.values()].sort(
+        (a, b) => a.question_number - b.question_number || a.answered_at.localeCompare(b.answered_at)
+      );
+      existing.answers = merged;
+      existing.total_answered = merged.length;
+      existing.correct_count = merged.filter((a) => a.is_correct === 1).length;
+      existing.wrong_count = existing.total_answered - existing.correct_count;
+      existing.score = merged.reduce((acc, a) => acc + Number(a.points || 0), 0);
+      existing.accuracy_percent =
+        existing.total_answered > 0 ? Math.round((existing.correct_count / existing.total_answered) * 100) : 0;
+    }
+  }
+
+  const participants = [...participantsByReg.values()].sort(
+    (a, b) =>
+      b.correct_count - a.correct_count ||
+      b.score - a.score ||
+      b.total_answered - a.total_answered ||
+      a.last_name.localeCompare(b.last_name, 'fa')
+  );
+
+  // Organization participation stats
+  const orgMap = new Map<
+    string,
+    {
+      name: string;
+      total_registrants: number;
+      total_participants: number;
+      total_answers: number;
+      total_correct: number;
+      total_wrong: number;
+    }
+  >();
+
+  for (const r of store.registrants) {
+    const orgName = (r.organization || '').trim() || 'ثبت‌نام آزاد / بدون سازمان';
+    const cur = orgMap.get(orgName) || {
+      name: orgName,
+      total_registrants: 0,
+      total_participants: 0,
+      total_answers: 0,
+      total_correct: 0,
+      total_wrong: 0
+    };
+    cur.total_registrants += 1;
+    orgMap.set(orgName, cur);
+  }
+  for (const p of participants) {
+    const orgName = (p.organization || '').trim() || 'ثبت‌نام آزاد / بدون سازمان';
+    const cur = orgMap.get(orgName) || {
+      name: orgName,
+      total_registrants: 0,
+      total_participants: 0,
+      total_answers: 0,
+      total_correct: 0,
+      total_wrong: 0
+    };
+    if (p.total_answered > 0) cur.total_participants += 1;
+    cur.total_answers += p.total_answered;
+    cur.total_correct += p.correct_count;
+    cur.total_wrong += p.wrong_count;
+    orgMap.set(orgName, cur);
+  }
+
+  const organizations = [...orgMap.values()]
+    .sort((a, b) => b.total_answers - a.total_answers || b.total_participants - a.total_participants || b.total_registrants - a.total_registrants)
+    .slice(0, 12);
+
+  const totalAnswersAll = totalCorrectAll + totalWrongAll;
+  const activeParticipantCount = participants.filter((p) => p.total_answered > 0).length;
+
+  res.json({
+    summary: {
+      total_registrants: store.registrants.length,
+      total_participants: activeParticipantCount,
+      total_answers: totalAnswersAll,
+      total_correct: totalCorrectAll,
+      total_wrong: totalWrongAll,
+      accuracy_percent: totalAnswersAll > 0 ? Math.round((totalCorrectAll / totalAnswersAll) * 100) : 0,
+      total_questions: orderedQuestions.length,
+      total_winners: enrichedWinners.length,
+      completion_rate:
+        store.registrants.length > 0 ? Math.round((activeParticipantCount / store.registrants.length) * 100) : 0
+    },
+    questions: questionSummaries,
+    participants,
+    organizations,
+    winners: enrichedWinners
+  });
+});
+
+// Bulk Import Answer Report Rows (Admin Protected)
+app.post('/api/admin/reports/import-answers', requireAdmin, (req: AuthenticatedRequest, res) => {
+  const rows = Array.isArray(req.body?.rows) ? req.body.rows.slice(0, MAX_BULK_ROWS) : null;
+  if (!rows || rows.length === 0) {
+    return res.status(400).json({ error: 'هیچ ردیفی برای ایمپورت ارسال نشده است.' });
+  }
+
+  const orderedQuestions = [...store.questions].sort((a, b) => a.order_index - b.order_index || a.id - b.id);
+  let imported = 0;
+  let updated = 0;
+  let skipped = 0;
+  const errors: string[] = [];
+  const touchedSessionIds = new Set<number>();
+
+  rows.forEach((rawRow: any, idx: number) => {
+    const r = rawRow && typeof rawRow === 'object' ? rawRow : {};
+    const mobile = normalizeIranDigitsServer(r.mobile ?? r['شماره موبایل'] ?? r['موبایل'] ?? '').trim();
+    const nationalId = normalizeIranDigitsServer(r.national_id ?? r['کد ملی'] ?? '').trim();
+    const qIdRaw = asClampedInt(r.question_id ?? r['شناسه سوال'], 1, 1000000);
+    const qNumRaw = asClampedInt(r.question_number ?? r['شماره سوال'] ?? r['سوال'], 1, 10000);
+    const qTextRaw = asTrimmedString(r.question_text ?? r['متن سوال'] ?? '', 500);
+    const selectedAnswer = asTrimmedString(r.selected_answer ?? r['پاسخ انتخاب‌شده'] ?? r['پاسخ'] ?? '', 500);
+    const answeredAt = asTrimmedString(r.answered_at ?? r['زمان پاسخ'] ?? r['تاریخ'] ?? '', 60) || nowIso();
+
+    const registrant = store.registrants.find(
+      (u) => (mobile && u.mobile === mobile) || (nationalId && u.national_id === nationalId)
+    );
+    if (!registrant) {
+      skipped++;
+      if (errors.length < 6) {
+        errors.push(`ردیف ${idx + 2}: شرکت‌کننده (${mobile || nationalId || 'نامشخص'}) یافت نشد.`);
+      }
+      return;
+    }
+
+    const question =
+      (qIdRaw !== null ? store.questions.find((q) => q.id === qIdRaw) : undefined) ||
+      (qNumRaw !== null ? orderedQuestions[qNumRaw - 1] : undefined) ||
+      (qTextRaw ? store.questions.find((q) => q.text.trim() === qTextRaw) : undefined);
+
+    if (!question) {
+      skipped++;
+      if (errors.length < 6) {
+        errors.push(`ردیف ${idx + 2}: سوال (${qIdRaw ?? qNumRaw ?? (qTextRaw || 'نامشخص')}) یافت نشد.`);
+      }
+      return;
+    }
+
+    if (!selectedAnswer) {
+      skipped++;
+      if (errors.length < 6) {
+        errors.push(`ردیف ${idx + 2}: متن پاسخ خالی است.`);
+      }
+      return;
+    }
+
+    let session = store.competition_sessions.find((s) => s.registrant_id === registrant.id);
+    if (!session) {
+      session = {
+        id: seq.competition_sessions++,
+        registrant_id: registrant.id,
+        started_at: answeredAt,
+        finished_at: answeredAt,
+        score: 0,
+        correct_count: 0,
+        incorrect_count: 0,
+        status: 'finished',
+        access_token: crypto.randomBytes(24).toString('hex')
+      };
+      store.competition_sessions.push(session);
+    }
+
+    const isCorrect = selectedAnswer.trim() === question.correct_answer.trim() ? 1 : 0;
+
+    const existingAns = store.competition_answers.find(
+      (a) => a.session_id === session!.id && a.question_id === question.id
+    );
+    if (existingAns) {
+      existingAns.selected_answer = selectedAnswer;
+      existingAns.is_correct = isCorrect;
+      existingAns.answered_at = answeredAt;
+      updated++;
+    } else {
+      store.competition_answers.push({
+        id: seq.competition_answers++,
+        session_id: session.id,
+        question_id: question.id,
+        selected_answer: selectedAnswer,
+        is_correct: isCorrect,
+        answered_at: answeredAt
+      });
+      imported++;
+    }
+    touchedSessionIds.add(session.id);
+  });
+
+  // Recalculate scores & counts for affected sessions
+  const qPointsMap = new Map(store.questions.map((q) => [q.id, Number(q.points || 0)]));
+  for (const sid of touchedSessionIds) {
+    const session = store.competition_sessions.find((s) => s.id === sid);
+    if (!session) continue;
+    const ansList = store.competition_answers.filter((a) => a.session_id === sid);
+    session.correct_count = ansList.filter((a) => a.is_correct === 1).length;
+    session.incorrect_count = ansList.filter((a) => a.is_correct === 0).length;
+    session.score = ansList.reduce(
+      (acc, a) => acc + (a.is_correct === 1 ? (qPointsMap.get(a.question_id) || 0) : 0),
+      0
+    );
+  }
+
+  if (imported > 0 || updated > 0) {
+    persistStore();
+    addAuditLog(
+      'IMPORT_REPORT_ANSWERS',
+      `ایمپورت گزارش پاسخ‌ها توسط ${req.admin!.username}: ${imported} جدید، ${updated} بروزرسانی، ${skipped} رد شده`
+    );
+  }
+
+  res.json({ success: true, imported, updated, skipped, errors });
 });
 
 // Event Audit Logs API (Admin Protected)
@@ -3875,6 +4823,428 @@ app.post('/api/admin/presentation/navigate', requireAdmin, (req: AuthenticatedRe
   io.emit('presentation_slide_changed', payload);
   res.json({ success: true, ...payload });
 });
+
+// ============================================================================
+// Event Timeline / Program Schedule («سین جلسه») — Public Read & Admin Live Control
+// ============================================================================
+
+app.get('/api/timeline', (_req, res) => {
+  res.json(getPublicTimelinePayload());
+});
+
+app.post('/api/admin/timeline/items', requireAdmin, (req: AuthenticatedRequest, res) => {
+  const title = asTrimmedString(req.body?.title, 120);
+  if (!title) {
+    return res.status(400).json({ error: 'عنوان مرحله الزامی است.' });
+  }
+  const maxOrder = store.timeline_items.reduce((m, item) => Math.max(m, item.order_index), 0);
+  const newItem: TimelineItem = {
+    id: seq.timeline_items++,
+    ...sanitizeTimelineItemInput({ ...req.body, title }),
+    order_index: maxOrder + 1
+  };
+  store.timeline_items.push(newItem);
+  persistStore();
+  addAuditLog('CREATE_TIMELINE_ITEM', `افزودن مرحله «${newItem.title}» به سین جلسه توسط ${req.admin!.username}`);
+  const payload = getPublicTimelinePayload();
+  io.emit('timeline_updated', payload);
+  res.status(201).json({ success: true, item: newItem, timeline: payload });
+});
+
+app.put('/api/admin/timeline/items/:id', requireAdmin, (req: AuthenticatedRequest, res) => {
+  const id = parsePositiveId(req.params.id);
+  if (!id) return res.status(400).json({ error: 'شناسه مرحله نامعتبر است.' });
+  const idx = store.timeline_items.findIndex((it) => it.id === id);
+  if (idx === -1) return res.status(404).json({ error: 'مرحله مورد نظر یافت نشد.' });
+
+  const existing = store.timeline_items[idx];
+  const nextTitle = req.body?.title !== undefined ? asTrimmedString(req.body.title, 120) : existing.title;
+  if (!nextTitle) {
+    return res.status(400).json({ error: 'عنوان مرحله نمی‌تواند خالی باشد.' });
+  }
+
+  const updated: TimelineItem = {
+    id: existing.id,
+    ...sanitizeTimelineItemInput({ ...req.body, title: nextTitle }, existing)
+  };
+  store.timeline_items[idx] = updated;
+  persistStore();
+  addAuditLog('UPDATE_TIMELINE_ITEM', `ویرایش مرحله «${updated.title}» در سین جلسه توسط ${req.admin!.username}`);
+  const payload = getPublicTimelinePayload();
+  io.emit('timeline_updated', payload);
+  res.json({ success: true, item: updated, timeline: payload });
+});
+
+app.delete('/api/admin/timeline/items/:id', requireAdmin, (req: AuthenticatedRequest, res) => {
+  const id = parsePositiveId(req.params.id);
+  if (!id) return res.status(400).json({ error: 'شناسه مرحله نامعتبر است.' });
+  const target = store.timeline_items.find((it) => it.id === id);
+  if (!target) return res.status(404).json({ error: 'مرحله مورد نظر یافت نشد.' });
+
+  store.timeline_items = store.timeline_items
+    .filter((it) => it.id !== id)
+    .sort((a, b) => a.order_index - b.order_index || a.id - b.id)
+    .map((it, i) => ({ ...it, order_index: i + 1 }));
+
+  store.settings.timeline_current_index = clampTimelineIndex(
+    typeof store.settings.timeline_current_index === 'number' ? store.settings.timeline_current_index : 0,
+    store.timeline_items.length
+  );
+  persistStore();
+  addAuditLog('DELETE_TIMELINE_ITEM', `حذف مرحله «${target.title}» از سین جلسه توسط ${req.admin!.username}`);
+  const payload = getPublicTimelinePayload();
+  io.emit('timeline_updated', payload);
+  io.emit('settings_updated', getPublicSettings());
+  res.json({ success: true, timeline: payload });
+});
+
+app.post('/api/admin/timeline/reorder', requireAdmin, (req: AuthenticatedRequest, res) => {
+  const orderedIds = Array.isArray(req.body?.ordered_ids)
+    ? req.body.ordered_ids.map((v: any) => Number(v)).filter((n: number) => Number.isSafeInteger(n) && n > 0)
+    : [];
+  if (orderedIds.length === 0) {
+    return res.status(400).json({ error: 'فهرست ترتیب مراحل نامعتبر است.' });
+  }
+  const rankMap = new Map<number, number>();
+  orderedIds.forEach((id: number, idx: number) => {
+    if (!rankMap.has(id)) rankMap.set(id, idx + 1);
+  });
+  let nextOrder = rankMap.size + 1;
+  const sorted = getSortedTimelineItems().map((item) => ({
+    ...item,
+    order_index: rankMap.has(item.id) ? rankMap.get(item.id)! : nextOrder++
+  })).sort((a, b) => a.order_index - b.order_index || a.id - b.id)
+    .map((item, idx) => ({ ...item, order_index: idx + 1 }));
+
+  store.timeline_items = sorted;
+  persistStore();
+  addAuditLog('REORDER_TIMELINE_ITEMS', `تغییر ترتیب مراحل سین جلسه توسط ${req.admin!.username}`);
+  const payload = getPublicTimelinePayload();
+  io.emit('timeline_updated', payload);
+  res.json({ success: true, timeline: payload });
+});
+
+app.post('/api/admin/timeline/state', requireAdmin, (req: AuthenticatedRequest, res) => {
+  const total = store.timeline_items.length;
+  const rawIdx = Number(req.body?.current_index);
+  if (!Number.isFinite(rawIdx)) {
+    return res.status(400).json({ error: 'شاخص مرحله نامعتبر است.' });
+  }
+  const nextIndex = clampTimelineIndex(rawIdx, total);
+  store.settings.timeline_current_index = nextIndex;
+  persistStore();
+
+  const sorted = getSortedTimelineItems();
+  const label = nextIndex < 0
+    ? 'شروع‌نشده (همه پیش‌رو)'
+    : nextIndex >= sorted.length
+      ? 'تکمیل همه مراحل'
+      : `مرحله ${nextIndex + 1}: ${sorted[nextIndex].title}`;
+
+  addAuditLog('SET_TIMELINE_STEP', `تغییر وضعیت سین جلسه به «${label}» توسط ${req.admin!.username}`);
+  const payload = getPublicTimelinePayload();
+  io.emit('timeline_updated', payload);
+  io.emit('settings_updated', getPublicSettings());
+  res.json({ success: true, timeline: payload });
+});
+
+app.post('/api/admin/timeline/reset', requireAdmin, (req: AuthenticatedRequest, res) => {
+  store.timeline_items = buildDefaultTimelineItems();
+  seq.timeline_items = store.timeline_items.reduce((m, t) => Math.max(m, t.id), 0) + 1;
+  store.settings.timeline_current_index = 0;
+  persistStore();
+  addAuditLog('RESET_TIMELINE', `بازنشانی سین جلسه به حالت پیش‌فرض توسط ${req.admin!.username}`);
+  const payload = getPublicTimelinePayload();
+  io.emit('timeline_updated', payload);
+  io.emit('settings_updated', getPublicSettings());
+  res.json({ success: true, timeline: payload });
+});
+
+// ============================================================================
+// Door Check-In Kiosk («پذیرش جلوی در») & Attendance Reporting
+// ============================================================================
+
+app.post('/api/checkin/login', loginLimiter, (req, res) => {
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  if (!password) {
+    return res.status(400).json({ error: 'لطفاً رمز عبور پذیرش یا مدیر را وارد کنید.' });
+  }
+
+  // 1. Check dedicated receptionist passcode (if configured by admin)
+  if (store.checkin_passcode_hash) {
+    const check = verifyPassword(password, store.checkin_passcode_hash);
+    if (check.valid) {
+      const token = createCheckinSession('مسئول پذیرش');
+      addAuditLog('CHECKIN_LOGIN_SUCCESS', 'ورود موفق مسئول پذیرش با رمز اختصاصی');
+      return res.json({ success: true, token, role: 'checkin', label: 'مسئول پذیرش' });
+    }
+  }
+
+  // 2. Fallback: allow valid admin user credentials to operate the door check-in kiosk
+  const adminMatch = store.admin_users.find((u) => verifyPassword(password, u.password_hash).valid);
+  if (adminMatch) {
+    const token = createCheckinSession(adminMatch.username);
+    addAuditLog('CHECKIN_LOGIN_SUCCESS', `ورود مدیر (${adminMatch.username}) به بخش پذیرش جلوی در`);
+    return res.json({ success: true, token, role: 'admin', label: adminMatch.username });
+  }
+
+  addAuditLog('CHECKIN_LOGIN_FAIL', 'تلاش ناموفق ورود به صفحه پذیرش جلوی در');
+  return res.status(401).json({ error: 'رمز عبور پذیرش اشتباه است.' });
+});
+
+app.post('/api/checkin/logout', (req, res) => {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    const rawToken = authHeader.slice(7).trim();
+    if (rawToken.length >= 32) {
+      checkinSessions.delete(sha256Hex(rawToken));
+    }
+  }
+  res.json({ success: true });
+});
+
+app.get('/api/checkin/session', requireCheckinOrAdmin, (req: AuthenticatedRequest, res) => {
+  res.json({
+    authenticated: true,
+    role: req.checkinOperator!.role,
+    label: req.checkinOperator!.label
+  });
+});
+
+app.get('/api/checkin/summary', requireCheckinOrAdmin, (_req, res) => {
+  res.json(buildAttendanceSummary());
+});
+
+app.post('/api/checkin/lookup', requireCheckinOrAdmin, (req, res) => {
+  const mobile = normalizeNumericDigits(req.body?.mobile);
+  if (!isValidMobile(mobile)) {
+    return res.status(400).json({ error: 'شماره موبایل نامعتبر است (۱۱ رقم و با 09 شروع شود).' });
+  }
+  const reg = store.registrants.find((r) => normalizeNumericDigits(r.mobile) === mobile);
+  if (!reg) {
+    return res.json({ found: false, mobile });
+  }
+  return res.json({
+    found: true,
+    mobile,
+    registrant: {
+      id: reg.id,
+      first_name: reg.first_name,
+      last_name: reg.last_name,
+      mobile: reg.mobile,
+      organization: reg.organization,
+      present: reg.present,
+      checked_in_at: reg.checked_in_at || null,
+      checked_in_by: reg.checked_in_by || null,
+      checkin_source: reg.checkin_source || (reg.present === 1 ? 'registered' : null),
+      registered_at: reg.registered_at
+    }
+  });
+});
+
+app.post('/api/checkin/mark', requireCheckinOrAdmin, (req: AuthenticatedRequest, res) => {
+  const id = parsePositiveId(String(req.body?.registrant_id || ''));
+  if (!id) return res.status(400).json({ error: 'شناسه شرکت‌کننده نامعتبر است.' });
+  const reg = store.registrants.find((r) => r.id === id);
+  if (!reg) return res.status(404).json({ error: 'فرد مورد نظر در سامانه یافت نشد.' });
+
+  const markPresent = req.body?.present === undefined ? true : asFlag(req.body?.present) === 1;
+  reg.present = markPresent ? 1 : 0;
+  if (markPresent) {
+    reg.checked_in_at = reg.checked_in_at || nowIso();
+    reg.checked_in_by = req.checkinOperator!.label;
+    reg.checkin_source = reg.checkin_source || 'registered';
+  } else {
+    reg.checked_in_at = null;
+    reg.checked_in_by = null;
+  }
+
+  addAuditLog(
+    markPresent ? 'CHECKIN_PRESENT' : 'CHECKIN_UNDO',
+    `${markPresent ? 'ثبت حضور جلوی در' : 'لغو حضور'}: ${reg.first_name} ${reg.last_name} (${reg.mobile}) توسط ${req.checkinOperator!.label}`
+  );
+  const summary = buildAttendanceSummary();
+  io.emit('attendance_updated', summary);
+
+  res.json({
+    success: true,
+    registrant: {
+      id: reg.id,
+      first_name: reg.first_name,
+      last_name: reg.last_name,
+      mobile: reg.mobile,
+      organization: reg.organization,
+      present: reg.present,
+      checked_in_at: reg.checked_in_at || null,
+      checked_in_by: reg.checked_in_by || null,
+      checkin_source: reg.checkin_source || 'registered',
+      registered_at: reg.registered_at
+    },
+    summary
+  });
+});
+
+app.post('/api/checkin/register-and-checkin', requireCheckinOrAdmin, async (req: AuthenticatedRequest, res) => {
+  try {
+    const first_name = asTrimmedString(req.body?.first_name, 80);
+    const last_name = asTrimmedString(req.body?.last_name, 80);
+    const mobile = normalizeNumericDigits(req.body?.mobile).slice(0, 20);
+    const national_id = normalizeNumericDigits(req.body?.national_id).slice(0, 20);
+    const organization = asTrimmedString(req.body?.organization, 160);
+
+    if (!first_name || !last_name || !mobile || !national_id || !organization) {
+      return res.status(400).json({ error: 'لطفاً تمام فیلدها را کامل پر کنید.' });
+    }
+    if (!isValidMobile(mobile)) {
+      return res.status(400).json({ error: 'شماره موبایل نامعتبر است (۱۱ رقم و با 09 شروع شود).' });
+    }
+    if (!isValidNationalId(national_id)) {
+      return res.status(400).json({ error: 'کد ملی نامعتبر است. لطفاً کد ملی ۱۰ رقمی صحیح وارد کنید.' });
+    }
+
+    const existing = store.registrants.find(
+      (r) => normalizeNumericDigits(r.mobile) === mobile || normalizeNumericDigits(r.national_id) === national_id
+    );
+    if (existing) {
+      return res.status(409).json({
+        error: existing.mobile === mobile
+          ? 'این شماره موبایل قبلاً ثبت‌نام شده است.'
+          : 'این کد ملی قبلاً با شماره دیگری ثبت‌نام شده است.',
+        existing: {
+          id: existing.id,
+          first_name: existing.first_name,
+          last_name: existing.last_name,
+          mobile: existing.mobile,
+          organization: existing.organization,
+          present: existing.present,
+          checked_in_at: existing.checked_in_at || null
+        }
+      });
+    }
+
+    const now = nowIso();
+    const token = crypto.randomBytes(16).toString('hex');
+    const registrant: Registrant = {
+      id: seq.registrants++,
+      first_name,
+      last_name,
+      mobile,
+      national_id,
+      organization,
+      token,
+      registered_at: now,
+      present: 1,
+      checked_in_at: now,
+      checked_in_by: req.checkinOperator!.label,
+      checkin_source: 'walkin'
+    };
+    store.registrants.push(registrant);
+
+    const qrDataUrl = await QRCode.toDataURL(token, { width: 300, margin: 2 });
+    addAuditLog(
+      'CHECKIN_WALKIN_REGISTER',
+      `ثبت‌نام حضوری و ثبت ورود جلوی در: ${registrant.first_name} ${registrant.last_name} (${registrant.mobile}) - ${organization} توسط ${req.checkinOperator!.label}`
+    );
+
+    const summary = buildAttendanceSummary();
+    io.emit('user_registered', {
+      registrantId: registrant.id,
+      first_name: registrant.first_name,
+      last_name: registrant.last_name
+    });
+    io.emit('attendance_updated', summary);
+
+    res.status(201).json({
+      success: true,
+      registrant: {
+        id: registrant.id,
+        first_name: registrant.first_name,
+        last_name: registrant.last_name,
+        mobile: registrant.mobile,
+        organization: registrant.organization,
+        present: registrant.present,
+        checked_in_at: registrant.checked_in_at,
+        checked_in_by: registrant.checked_in_by,
+        checkin_source: registrant.checkin_source,
+        registered_at: registrant.registered_at
+      },
+      qrCode: qrDataUrl,
+      summary
+    });
+  } catch (err) {
+    console.error('Walk-in registration error:', err);
+    res.status(500).json({ error: 'خطا در ثبت‌نام و ثبت حضور.' });
+  }
+});
+
+// Admin Attendance Dashboard & Receptionist Passcode Management
+app.get('/api/admin/attendance', requireAdmin, (_req, res) => {
+  const summary = buildAttendanceSummary();
+  const present_list = [...store.registrants]
+    .filter((r) => r.present === 1)
+    .sort((a, b) => String(b.checked_in_at || b.registered_at || '').localeCompare(String(a.checked_in_at || a.registered_at || '')))
+    .map((r) => ({
+      id: r.id,
+      first_name: r.first_name,
+      last_name: r.last_name,
+      mobile: r.mobile,
+      national_id: r.national_id,
+      organization: r.organization,
+      present: r.present,
+      registered_at: r.registered_at,
+      checked_in_at: r.checked_in_at || null,
+      checked_in_by: r.checked_in_by || null,
+      checkin_source: r.checkin_source || 'registered'
+    }));
+
+  const absent_list = [...store.registrants]
+    .filter((r) => r.present !== 1)
+    .sort((a, b) => String(b.registered_at || '').localeCompare(String(a.registered_at || '')))
+    .map((r) => ({
+      id: r.id,
+      first_name: r.first_name,
+      last_name: r.last_name,
+      mobile: r.mobile,
+      national_id: r.national_id,
+      organization: r.organization,
+      present: r.present,
+      registered_at: r.registered_at,
+      checked_in_at: null,
+      checked_in_by: null,
+      checkin_source: null
+    }));
+
+  res.json({
+    summary: {
+      total_registered: summary.total_registered,
+      present_count: summary.present_count,
+      pre_registered_present: summary.pre_registered_present,
+      walkin_count: summary.walkin_count,
+      absent_count: summary.absent_count
+    },
+    present_list,
+    absent_list,
+    has_checkin_passcode: Boolean(store.checkin_passcode_hash)
+  });
+});
+
+app.post('/api/admin/checkin/passcode', requireAdmin, (req: AuthenticatedRequest, res) => {
+  const rawPasscode = typeof req.body?.passcode === 'string' ? req.body.passcode.trim() : '';
+  if (rawPasscode === '') {
+    store.checkin_passcode_hash = '';
+    checkinSessions.clear();
+    addAuditLog('UPDATE_CHECKIN_PASSCODE', `حذف رمز اختصاصی مسئول پذیرش توسط ${req.admin!.username}`);
+    return res.json({ success: true, has_checkin_passcode: false });
+  }
+  if (rawPasscode.length < 4 || rawPasscode.length > 64) {
+    return res.status(400).json({ error: 'رمز اختصاصی پذیرش باید بین ۴ تا ۶۴ کاراکتر باشد.' });
+  }
+  store.checkin_passcode_hash = hashPassword(rawPasscode);
+  checkinSessions.clear();
+  addAuditLog('UPDATE_CHECKIN_PASSCODE', `تنظیم/تغییر رمز اختصاصی مسئول پذیرش توسط ${req.admin!.username}`);
+  res.json({ success: true, has_checkin_passcode: true });
+});
+
 
 // Vite Middleware Integration for Development / Production
 async function startServer() {

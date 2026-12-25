@@ -4,7 +4,8 @@ import { ConfirmBottomSheet } from '../components/ConfirmBottomSheet';
 import { LiveDrawWheel } from '../components/LiveDrawWheel';
 import { WinnerRevealModal } from '../components/WinnerRevealModal';
 import { api, socket } from '../services/api';
-import { EventSettings, Question, CompetitionSession, Registrant, LiveWinnerCard, LiveDrawRoll } from '../types';
+import { EventSettings, Question, CompetitionSession, Registrant, LiveWinnerCard, LiveDrawRoll, Winner } from '../types';
+import { formatWinnerBadge, maskMiddleThreeMobile } from '../utils/winnerLabel';
 
 interface CompetitionPageProps {
   navigate: (route: string) => void;
@@ -74,6 +75,28 @@ export const CompetitionPage: React.FC<CompetitionPageProps> = ({ navigate }) =>
   // Result state
   const [resultData, setResultData] = useState<any>(null);
   const [countdownToDraw, setCountdownToDraw] = useState(20);
+  const [finalWinners, setFinalWinners] = useState<Winner[]>([]);
+  const [finalWinnersLoading, setFinalWinnersLoading] = useState(false);
+
+  const loadFinalWinners = useCallback(async () => {
+    setFinalWinnersLoading(true);
+    try {
+      const list = await api.getWinners();
+      setFinalWinners(Array.isArray(list) ? list : []);
+    } catch {
+      setFinalWinners([]);
+    } finally {
+      setFinalWinnersLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const mode = settings?.competition_mode || 'timed_quiz';
+    const isFinished = settings?.competition_status === 'finished' || liveQuestion?.phase === 'finished';
+    if (mode === 'live_question_draw' && isFinished) {
+      void loadFinalWinners();
+    }
+  }, [settings?.competition_mode, settings?.competition_status, liveQuestion?.phase, loadFinalWinners]);
 
   // Refs for fresh values inside socket listeners / timers
   const serverOffsetMsRef = useRef(0);
@@ -205,6 +228,7 @@ export const CompetitionPage: React.FC<CompetitionPageProps> = ({ navigate }) =>
             finishQuiz();
           } else {
             syncStatusFromServer();
+            void loadFinalWinners();
           }
         }
       } else if (data.status === 'waiting') {
@@ -287,6 +311,9 @@ export const CompetitionPage: React.FC<CompetitionPageProps> = ({ navigate }) =>
     const handleWinnerSelected = (data: { winner: LiveWinnerCard }) => {
       if (registrantRef.current && data.winner?.registrant_id === registrantRef.current.id) {
         setCallerHasWon(true);
+      }
+      if (settingsRef.current?.competition_status === 'finished') {
+        void loadFinalWinners();
       }
     };
 
@@ -718,24 +745,94 @@ export const CompetitionPage: React.FC<CompetitionPageProps> = ({ navigate }) =>
           const isFinished = settings?.competition_status === 'finished' || liveQuestion?.phase === 'finished';
           if (isFinished) {
             return (
-              <div className={`${cardShell} p-8 sm:p-12 max-w-xl mx-auto text-center`}>
-                <div className="w-16 h-16 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 rounded-2xl flex items-center justify-center mx-auto mb-6">
-                  <SolarIcon name="award" className="w-8 h-8" />
+              <div className="space-y-6 max-w-4xl mx-auto">
+                <div className={`${cardShell} p-7 sm:p-10 text-center`}>
+                  <div className="w-16 h-16 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 rounded-2xl flex items-center justify-center mx-auto mb-5">
+                    <SolarIcon name="award" className="w-8 h-8" />
+                  </div>
+                  <h2 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white mb-2">
+                    مسابقه زنده به پایان رسید
+                  </h2>
+                  <p className="text-slate-600 dark:text-slate-300 text-sm mb-6 leading-relaxed">
+                    از حضور و مشارکت پرشور شما سپاسگزاریم. فهرست کامل برندگان قرعه‌کشی این رویداد در ادامه نمایش داده شده است.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => navigate('draw')}
+                    className="inline-flex items-center justify-center gap-2.5 bg-gradient-to-l from-[#e14974] via-[#f0606b] to-[#f4824f] text-white font-bold px-8 py-3 rounded-full transition-all shadow-[0_12px_28px_-8px_rgba(240,96,107,0.58)] text-sm cursor-pointer min-h-[46px]"
+                  >
+                    <SolarIcon name="gift" className="w-5 h-5" />
+                    <span>مشاهده صفحه قرعه‌کشی</span>
+                  </button>
                 </div>
-                <h2 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white mb-3">
-                  مسابقه زنده به پایان رسید
-                </h2>
-                <p className="text-slate-600 dark:text-slate-300 text-sm mb-8 leading-relaxed">
-                  از حضور و مشارکت شما سپاسگزاریم. برای مشاهده فهرست کامل برندگان وارد صفحه قرعه‌کشی شوید.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => navigate('draw')}
-                  className="inline-flex items-center justify-center gap-2.5 bg-gradient-to-l from-[#e14974] via-[#f0606b] to-[#f4824f] text-white font-bold px-9 py-3.5 rounded-full transition-all shadow-[0_12px_28px_-8px_rgba(240,96,107,0.58)] text-sm cursor-pointer min-h-[48px]"
-                >
-                  <SolarIcon name="gift" className="w-5 h-5" />
-                  <span>مشاهده صفحه برندگان</span>
-                </button>
+
+                {/* Final Winners Showcase */}
+                <div className={`${cardShell} p-6 sm:p-8`}>
+                  <div className="flex flex-wrap items-center justify-between gap-3 mb-5 pb-4 border-b border-slate-100 dark:border-white/5">
+                    <h3 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white flex items-center gap-2">
+                      <SolarIcon name="trophy" className="w-5 h-5 text-[#e14974] dark:text-rose-400" />
+                      <span>فهرست نهایی برندگان</span>
+                    </h3>
+                    <span className="text-xs font-bold text-slate-500 dark:text-slate-400 tabular-nums">
+                      {finalWinners.length} برنده
+                    </span>
+                  </div>
+
+                  {finalWinnersLoading ? (
+                    <div className="py-10 text-center text-sm text-slate-500 dark:text-slate-400">
+                      در حال بارگذاری لیست برندگان...
+                    </div>
+                  ) : finalWinners.length === 0 ? (
+                    <div className="py-10 text-center text-sm text-slate-500 dark:text-slate-400">
+                      هنوز برنده‌ای در این مسابقه ثبت نشده است.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      {finalWinners.map((w) => (
+                        <div
+                          key={w.id}
+                          className="relative overflow-hidden rounded-2xl border border-slate-200/80 dark:border-white/10 bg-slate-50/80 dark:bg-slate-950/60 p-5"
+                        >
+                          <div className="absolute top-0 end-0 bg-gradient-to-l from-[#e14974] to-[#f4824f] text-white px-3 py-1 rounded-es-xl text-[11px] font-bold tabular-nums">
+                            {formatWinnerBadge(w, settings?.winner_rank_label)}
+                          </div>
+                          <div className="flex items-center gap-3 mb-2.5">
+                            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-rose-500/15 to-orange-400/15 text-[#e14974] dark:text-rose-400 flex items-center justify-center shrink-0">
+                              <SolarIcon name="trophy" className="w-5 h-5" />
+                            </div>
+                            <div className="min-w-0">
+                              <h4 className="font-bold text-slate-900 dark:text-white truncate">
+                                {w.first_name} {w.last_name}
+                              </h4>
+                              <p className="text-xs font-bold text-[#e14974] dark:text-rose-400 tabular-nums" dir="ltr">
+                                {maskMiddleThreeMobile(w.mobile)}
+                              </p>
+                            </div>
+                          </div>
+                          {(w.organization || w.selected_answer) && (
+                            <div className="space-y-1 text-xs text-slate-600 dark:text-slate-300 mb-2">
+                              {w.organization && (
+                                <div className="flex items-center gap-1.5 truncate">
+                                  <SolarIcon name="building" className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                  <span className="truncate">{w.organization}</span>
+                                </div>
+                              )}
+                              {w.selected_answer && (
+                                <div className="truncate">
+                                  پاسخ: <strong className="text-emerald-700 dark:text-emerald-400">{w.selected_answer}</strong>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                          <div className="pt-2.5 border-t border-slate-200/70 dark:border-white/5 flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                            <span className="truncate">{w.prize_title}</span>
+                            <span className="tabular-nums shrink-0">{new Date(w.drawn_at).toLocaleTimeString('fa-IR')}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             );
           }
@@ -1106,6 +1203,7 @@ export const CompetitionPage: React.FC<CompetitionPageProps> = ({ navigate }) =>
                 open={winnerModalOpen && isDrawn && Boolean(liveQuestion.winner)}
                 winner={liveQuestion.winner}
                 questionIndex={liveQuestion.index}
+                rankLabelPrefix={settings?.winner_rank_label}
                 maskMiddleThree
                 onClose={() => setWinnerModalOpen(false)}
               />

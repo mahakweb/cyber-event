@@ -3,8 +3,9 @@ import { io, Socket } from 'socket.io-client';
 
 export const socket: Socket = io();
 
-// Keep admin session token strictly in memory (never stored in localStorage/sessionStorage)
+// Keep admin & checkin session tokens strictly in memory (never stored in localStorage/sessionStorage)
 let adminAuthToken: string | null = null;
+let checkinAuthToken: string | null = null;
 let unauthorizedHandler: (() => void) | null = null;
 
 export function setAdminAuthToken(token: string | null) {
@@ -15,13 +16,29 @@ export function getAdminAuthToken(): string | null {
   return adminAuthToken;
 }
 
+export function setCheckinAuthToken(token: string | null) {
+  checkinAuthToken = token;
+}
+
+export function getCheckinAuthToken(): string | null {
+  return checkinAuthToken;
+}
+
 export function setAdminUnauthorizedHandler(handler: (() => void) | null) {
   unauthorizedHandler = handler;
 }
 
 axios.interceptors.request.use((config) => {
   const url = config.url || '';
-  if (adminAuthToken && (url.startsWith('/api/admin') || url.startsWith('/api/competition/result') || url.startsWith('/api/draw/winners'))) {
+  if (url.startsWith('/api/checkin')) {
+    const bearer = checkinAuthToken || adminAuthToken;
+    if (bearer) {
+      config.headers = config.headers || {};
+      if (!config.headers.Authorization) {
+        config.headers.Authorization = `Bearer ${bearer}`;
+      }
+    }
+  } else if (adminAuthToken && (url.startsWith('/api/admin') || url.startsWith('/api/competition/result') || url.startsWith('/api/draw/winners'))) {
     config.headers = config.headers || {};
     if (!config.headers.Authorization) {
       config.headers.Authorization = `Bearer ${adminAuthToken}`;
@@ -145,8 +162,31 @@ export const api = {
     const res = await axios.post('/api/admin/competition/draw-current');
     return res.data;
   },
+  retryLiveQuestion: async () => {
+    const res = await axios.post('/api/admin/competition/retry-question');
+    return res.data;
+  },
+  swapLiveQuestion: async (target_question_id: number, reset_answers = true) => {
+    const res = await axios.post('/api/admin/competition/swap-question', {
+      target_question_id,
+      reset_answers
+    });
+    return res.data;
+  },
+  getDrawStatus: async () => {
+    const res = await axios.get('/api/draw/status');
+    return res.data;
+  },
   getQuestionRespondents: async (questionId: number) => {
     const res = await axios.get(`/api/admin/competition/question/${questionId}/respondents`);
+    return res.data;
+  },
+  getReportsOverview: async () => {
+    const res = await axios.get('/api/admin/reports/overview');
+    return res.data;
+  },
+  importReportAnswers: async (rows: any[]) => {
+    const res = await axios.post('/api/admin/reports/import-answers', { rows });
     return res.data;
   },
   resetCompetition: async () => {
@@ -357,5 +397,97 @@ export const api = {
   navigatePresentationSlide: async (payload: { index?: number; direction?: 'next' | 'prev' | 'first' | 'last'; slide_id?: number }) => {
     const res = await axios.post('/api/admin/presentation/navigate', payload);
     return res.data as { success: boolean; current_index: number; total: number; slide_id: number | null; updated_at: number };
+  },
+  getTimeline: async () => {
+    const res = await axios.get('/api/timeline');
+    return res.data;
+  },
+  createTimelineItem: async (payload: {
+    title: string;
+    description?: string;
+    time_label?: string;
+    speaker?: string;
+    icon?: string;
+    action_label?: string;
+    action_route?: string;
+  }) => {
+    const res = await axios.post('/api/admin/timeline/items', payload);
+    return res.data;
+  },
+  updateTimelineItem: async (
+    id: number,
+    payload: {
+      title?: string;
+      description?: string;
+      time_label?: string;
+      speaker?: string;
+      icon?: string;
+      action_label?: string;
+      action_route?: string;
+    }
+  ) => {
+    const res = await axios.put(`/api/admin/timeline/items/${id}`, payload);
+    return res.data;
+  },
+  deleteTimelineItem: async (id: number) => {
+    const res = await axios.delete(`/api/admin/timeline/items/${id}`);
+    return res.data;
+  },
+  reorderTimelineItems: async (ordered_ids: number[]) => {
+    const res = await axios.post('/api/admin/timeline/reorder', { ordered_ids });
+    return res.data;
+  },
+  setTimelineStep: async (current_index: number) => {
+    const res = await axios.post('/api/admin/timeline/state', { current_index });
+    return res.data;
+  },
+  resetTimeline: async () => {
+    const res = await axios.post('/api/admin/timeline/reset');
+    return res.data;
+  },
+  checkinLogin: async (password: string) => {
+    const res = await axios.post('/api/checkin/login', { password });
+    return res.data as { success: boolean; token: string; role: 'admin' | 'checkin'; label: string };
+  },
+  checkinLogout: async () => {
+    try {
+      await axios.post('/api/checkin/logout');
+    } finally {
+      checkinAuthToken = null;
+    }
+  },
+  checkinSession: async () => {
+    const res = await axios.get('/api/checkin/session');
+    return res.data as { authenticated: boolean; role: 'admin' | 'checkin'; label: string };
+  },
+  getCheckinSummary: async () => {
+    const res = await axios.get('/api/checkin/summary');
+    return res.data;
+  },
+  lookupCheckinMobile: async (mobile: string) => {
+    const res = await axios.post('/api/checkin/lookup', { mobile });
+    return res.data;
+  },
+  markCheckin: async (registrant_id: number, present = true) => {
+    const res = await axios.post('/api/checkin/mark', { registrant_id, present });
+    return res.data;
+  },
+  registerAndCheckin: async (payload: {
+    first_name: string;
+    last_name: string;
+    mobile: string;
+    national_id: string;
+    organization: string;
+  }) => {
+    const res = await axios.post('/api/checkin/register-and-checkin', payload);
+    return res.data;
+  },
+  getAdminAttendance: async () => {
+    const res = await axios.get('/api/admin/attendance');
+    return res.data;
+  },
+  updateCheckinPasscode: async (passcode: string) => {
+    const res = await axios.post('/api/admin/checkin/passcode', { passcode });
+    return res.data as { success: boolean; has_checkin_passcode: boolean };
   }
 };

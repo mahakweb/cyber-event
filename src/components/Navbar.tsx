@@ -18,9 +18,10 @@ export const Navbar: React.FC<NavbarProps> = ({ currentRoute, navigate, settings
   const showDraw = settings ? settings.show_nav_draw === 1 : false;
   const showTicket = settings ? settings.show_nav_ticket === 1 : true;
   const showPresentation = settings ? settings.show_nav_presentation === 1 : true;
+  const showTimeline = settings ? (settings.show_nav_timeline ?? 1) === 1 : true;
 
   // Hide the entire header if no navigation links are enabled by the admin
-  if (!settings || (!showHome && !showCompetition && !showDraw && !showTicket && !showPresentation)) {
+  if (!settings || (!showHome && !showCompetition && !showDraw && !showTicket && !showPresentation && !showTimeline)) {
     return null;
   }
 
@@ -78,6 +79,13 @@ export const Navbar: React.FC<NavbarProps> = ({ currentRoute, navigate, settings
       active: currentRoute === 'presentation',
       onClick: () => navigate('presentation'),
       isLive: false,
+    },
+    showTimeline && {
+      key: 'timeline',
+      label: settings.nav_timeline_label?.trim() || 'سین جلسه',
+      active: currentRoute === 'timeline',
+      onClick: () => navigate('timeline'),
+      isLive: (settings.timeline_active ?? 1) === 1 && (settings.timeline_current_index ?? 0) >= 0,
     },
     showTicket && {
       key: 'ticket-search',

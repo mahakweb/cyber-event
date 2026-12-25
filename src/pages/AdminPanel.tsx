@@ -3,11 +3,15 @@ import { createPortal } from 'react-dom';
 import { SolarIcon } from '../components/SolarIcon';
 import { ConfirmBottomSheet, ConfirmSheetTone } from '../components/ConfirmBottomSheet';
 import { PresentationAdminTab } from '../components/PresentationAdminTab';
+import { TimelineAdminTab } from '../components/TimelineAdminTab';
+import { AttendanceAdminTab } from '../components/AttendanceAdminTab';
 import { LiveDrawWheel } from '../components/LiveDrawWheel';
 import { WinnerRevealModal } from '../components/WinnerRevealModal';
+import { AdminReportsTab } from '../components/AdminReportsTab';
 import { api, socket, setAdminAuthToken } from '../services/api';
 import { EventSettings, Registrant, Question, CompetitionSession, Winner, AuditLog, LiveQuestionRespondent } from '../types';
 import { safeImageUrl } from '../utils/safeUrl';
+import { formatWinnerBadge } from '../utils/winnerLabel';
 import {
   exportCsv,
   parseTableFile,
@@ -24,7 +28,7 @@ interface AdminPanelProps {
   navigate: (route: string) => void;
 }
 
-type AdminTab = 'dashboard' | 'registrants' | 'questions' | 'participants' | 'draw' | 'presentation' | 'settings' | 'logs' | 'backup';
+type AdminTab = 'dashboard' | 'registrants' | 'attendance' | 'questions' | 'participants' | 'draw' | 'reports' | 'timeline' | 'presentation' | 'settings' | 'logs' | 'backup';
 type SettingsSubTab = 'identity' | 'navigation' | 'home' | 'competition' | 'pages' | 'security';
 
 const HEADER_ICON_OPTIONS = [
@@ -45,9 +49,12 @@ const HEADER_ICON_OPTIONS = [
 const NAV_TABS: { id: AdminTab; label: string; icon: string }[] = [
   { id: 'dashboard', label: 'داشبورد', icon: 'shield' },
   { id: 'registrants', label: 'ثبت‌نام‌ها', icon: 'users' },
+  { id: 'attendance', label: 'حاضرین امروز', icon: 'check-circle' },
   { id: 'questions', label: 'سوالات مسابقه', icon: 'file-text' },
   { id: 'participants', label: 'شرکت‌کنندگان', icon: 'trophy' },
   { id: 'draw', label: 'قرعه‌کشی', icon: 'gift' },
+  { id: 'reports', label: 'گزارش و آمار', icon: 'award' },
+  { id: 'timeline', label: 'سین جلسه', icon: 'calendar' },
   { id: 'presentation', label: 'ارائه و اسلایدها', icon: 'presentation' },
   { id: 'settings', label: 'تنظیمات سایت', icon: 'settings' },
   { id: 'logs', label: 'لاگ رویدادها', icon: 'clock' },
@@ -81,6 +88,8 @@ const LOG_ACTION_LABELS: Record<string, string> = {
   LAUNCH_LIVE_QUESTION: 'نمایش و شروع سوال',
   NEXT_LIVE_QUESTION: 'سوال بعدی',
   CLOSE_LIVE_QUESTION: 'پایان زمان سوال',
+  RETRY_LIVE_QUESTION: 'تکرار سوال زنده',
+  SWAP_LIVE_QUESTION: 'تعویض سوال زنده',
   DRAW_QUESTION_WINNER: 'برنده سوال زنده',
   QUESTION_REVIEW_NO_WINNER: 'پایان سوال بدون برنده',
   DRAW_WINNER: 'انتخاب برنده قرعه‌کشی',
@@ -88,6 +97,7 @@ const LOG_ACTION_LABELS: Record<string, string> = {
   IMPORT_QUESTIONS: 'ایمپورت سوالات',
   IMPORT_PARTICIPANTS: 'ایمپورت شرکت‌کنندگان',
   IMPORT_WINNERS: 'ایمپورت برندگان',
+  IMPORT_REPORT_ANSWERS: 'ایمپورت گزارش پاسخ‌ها',
   EXPORT_BACKUP: 'دریافت بکاپ',
   IMPORT_BACKUP: 'بازیابی بکاپ',
   CLEAR_LOGS: 'پاک‌سازی لاگ‌ها',
@@ -98,6 +108,18 @@ const LOG_ACTION_LABELS: Record<string, string> = {
   RESET_SLIDES: 'بازنشانی اسلایدها',
   UPLOAD_PRESENTATION_FILE: 'بارگذاری فایل ارائه',
   DELETE_PRESENTATION_FILE: 'حذف فایل ارائه',
+  CREATE_TIMELINE_ITEM: 'افزودن مرحله سین جلسه',
+  UPDATE_TIMELINE_ITEM: 'ویرایش مرحله سین جلسه',
+  DELETE_TIMELINE_ITEM: 'حذف مرحله سین جلسه',
+  REORDER_TIMELINE_ITEMS: 'تغییر ترتیب سین جلسه',
+  SET_TIMELINE_STEP: 'تغییر مرحله فعلی سین جلسه',
+  RESET_TIMELINE: 'بازنشانی سین جلسه',
+  CHECKIN_PRESENT: 'ثبت حضور جلوی در',
+  CHECKIN_UNDO: 'لغو حضور',
+  CHECKIN_WALKIN_REGISTER: 'ثبت‌نام حضوری جلوی در',
+  CHECKIN_LOGIN_SUCCESS: 'ورود مسئول پذیرش',
+  CHECKIN_LOGIN_FAIL: 'ورود ناموفق پذیرش',
+  UPDATE_CHECKIN_PASSCODE: 'تغییر رمز پذیرش',
 };
 
 const SETTINGS_SUBTABS: { id: SettingsSubTab; label: string; icon: string }[] = [
@@ -257,6 +279,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
   const [adminWinnerModalOpen, setAdminWinnerModalOpen] = useState(false);
   const lastAdminWinnerKeyRef = useRef<string | null>(null);
   const activeRespondentQuestionIdRef = useRef<number | null>(null);
+  const [swapModalOpen, setSwapModalOpen] = useState(false);
+  const [swapCandidates, setSwapCandidates] = useState<Question[]>([]);
+  const [swapLoading, setSwapLoading] = useState(false);
+  const [swapResetAnswers, setSwapResetAnswers] = useState(true);
 
   const fetchQuestionRespondents = async (questionId: number, silent = false) => {
     if (!silent) setRespondentsLoading(true);
@@ -791,7 +817,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
   const handleDeleteWinner = (w: Winner) => {
     requestConfirm({
       title: 'حذف برنده قرعه‌کشی',
-      description: `آیا از حذف «${w.first_name} ${w.last_name}» (رتبه ${w.rank}) از لیست برندگان اطمینان دارید؟`,
+      description: `آیا از حذف «${w.first_name} ${w.last_name}» (${formatWinnerBadge(w, settings?.winner_rank_label)}) از لیست برندگان اطمینان دارید؟`,
       confirmLabel: 'بله، حذف شود',
       tone: 'danger',
       action: async () => {
@@ -807,7 +833,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
     if (selectedWinners.length === 0) return;
     requestConfirm({
       title: `حذف ${selectedWinners.length} برنده انتخاب‌شده`,
-      description: 'برندگان انتخاب‌شده از لیست حذف می‌شوند و رتبه‌بندی باقی‌مانده‌ها به‌صورت خودکار مرتب می‌شود.',
+      description: 'برندگان انتخاب‌شده از لیست حذف می‌شوند و ترتیب باقی‌مانده‌ها به‌صورت خودکار مرتب می‌شود.',
       confirmLabel: 'حذف انتخاب‌شده‌ها',
       tone: 'danger',
       action: async () => {
@@ -896,13 +922,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
   };
 
   const handleExportWinners = () => {
-    const headers = ['رتبه', 'نام', 'نام خانوادگی', 'موبایل', 'کد ملی', 'عنوان جایزه', 'تاریخ قرعه‌کشی'];
+    const labelHead = (settings?.winner_rank_label || '').trim() || 'سوال';
+    const headers = [labelHead, 'نام', 'نام خانوادگی', 'موبایل', 'کد ملی', 'سازمان', 'عنوان جایزه', 'تاریخ قرعه‌کشی'];
     const rows = winners.map((w) => [
-      w.rank,
+      formatWinnerBadge(w, settings?.winner_rank_label),
       w.first_name || '',
       w.last_name || '',
       w.mobile || '',
       w.national_id || '',
+      w.organization || '',
       w.prize_title || '',
       w.drawn_at || ''
     ]);
@@ -1145,6 +1173,60 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
     }
   };
 
+  const handleRetryCurrentQuestion = async () => {
+    setLiveActionBusy(true);
+    setRespondents([]);
+    lastAdminWinnerKeyRef.current = null;
+    try {
+      const res = await api.retryLiveQuestion();
+      if (res.success) {
+        flashNotice(true, 'پاسخ‌های قبلی این سوال پاک شد و همه کاربران به اتاق انتظار تکرار سوال منتقل شدند.');
+        await loadAdminData();
+      }
+    } catch (err: any) {
+      flashNotice(false, err.response?.data?.error || 'خطا در تکرار سوال.');
+    } finally {
+      setLiveActionBusy(false);
+    }
+  };
+
+  const openSwapQuestionModal = async () => {
+    setSwapModalOpen(true);
+    setSwapLoading(true);
+    setSwapResetAnswers(true);
+    try {
+      const list = await api.getQuestions();
+      const currentId = stats?.currentLiveQuestion?.question?.id;
+      const others = (Array.isArray(list) ? list : []).filter(
+        (q: Question) => q.active === 1 && q.id !== currentId
+      );
+      setSwapCandidates(others);
+    } catch {
+      setSwapCandidates([]);
+      flashNotice(false, 'خطا در دریافت لیست سوالات جایگزین.');
+    } finally {
+      setSwapLoading(false);
+    }
+  };
+
+  const handleConfirmSwapQuestion = async (targetQuestionId: number) => {
+    setLiveActionBusy(true);
+    setRespondents([]);
+    lastAdminWinnerKeyRef.current = null;
+    try {
+      const res = await api.swapLiveQuestion(targetQuestionId, swapResetAnswers);
+      if (res.success) {
+        setSwapModalOpen(false);
+        flashNotice(true, 'سوال جایگزین شد و همه کاربران به اتاق انتظار سوال جدید منتقل شدند.');
+        await loadAdminData();
+      }
+    } catch (err: any) {
+      flashNotice(false, err.response?.data?.error || 'خطا در تعویض سوال.');
+    } finally {
+      setLiveActionBusy(false);
+    }
+  };
+
   const handleQuickToggleSetting = async (
     key: 'allow_repeat_winners' | 'allow_winners_to_answer',
     checked: boolean
@@ -1363,6 +1445,61 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                   ))}
                 </div>
 
+                {/* Quick Registration Open/Close & Door Check-In Strip */}
+                <div className={`${cardClass} flex flex-col md:flex-row md:items-center justify-between gap-4`}>
+                  <div className="space-y-1">
+                    <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+                      <SolarIcon
+                        name={(settings?.registration_open ?? 1) === 1 ? 'check-circle' : 'lock'}
+                        className={`w-4 h-4 ${(settings?.registration_open ?? 1) === 1 ? 'text-emerald-500' : 'text-rose-500'}`}
+                      />
+                      <span>
+                        ثبت‌نام عمومی صفحه اصلی: {(settings?.registration_open ?? 1) === 1 ? 'باز است' : 'بسته است'}
+                      </span>
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {(settings?.registration_open ?? 1) === 1
+                        ? 'کاربران هم‌اکنون می‌توانند از صفحه اصلی ثبت‌نام کنند. هر زمان خواستید می‌توانید آن را متوقف کنید.'
+                        : 'دکمه ثبت‌نام از صفحه اصلی برداشته شده و پیام پایان مهلت به کاربران نمایش داده می‌شود.'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const nextOpen = (settings?.registration_open ?? 1) === 1 ? 0 : 1;
+                        try {
+                          const res = await api.updateSettings({ registration_open: nextOpen });
+                          if (res?.settings) setSettings(res.settings);
+                          flashNotice(
+                            true,
+                            nextOpen === 1
+                              ? 'ثبت‌نام عمومی صفحه اصلی فعال شد.'
+                              : 'ثبت‌نام عمومی صفحه اصلی بسته شد.'
+                          );
+                        } catch {
+                          flashNotice(false, 'خطا در تغییر وضعیت ثبت‌نام.');
+                        }
+                      }}
+                      className={`min-h-[42px] px-4 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                        (settings?.registration_open ?? 1) === 1
+                          ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                          : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                      }`}
+                    >
+                      {(settings?.registration_open ?? 1) === 1 ? 'بستن ثبت‌نام صفحه اصلی' : 'باز کردن دوباره ثبت‌نام'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigate('checkin')}
+                      className="min-h-[42px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <SolarIcon name="ticket" className="w-4 h-4 text-[#e14974] dark:text-rose-400" />
+                      <span>صفحه پذیرش جلوی در</span>
+                    </button>
+                  </div>
+                </div>
+
                 <div className={`${cardClass} space-y-5`}>
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
@@ -1394,17 +1531,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                       </p>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveTab('settings');
-                        setSettingsSubTab('competition');
-                      }}
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#e14974] dark:text-rose-400 hover:underline cursor-pointer"
-                    >
-                      <SolarIcon name="settings" className="w-4 h-4" />
-                      <span>تغییر تنظیمات مسابقه</span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('reports')}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                      >
+                        <SolarIcon name="award" className="w-4 h-4" />
+                        <span>گزارش و نمودارها</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab('settings');
+                          setSettingsSubTab('competition');
+                        }}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#e14974] dark:text-rose-400 hover:underline cursor-pointer"
+                      >
+                        <SolarIcon name="settings" className="w-4 h-4" />
+                        <span>تغییر تنظیمات مسابقه</span>
+                      </button>
+                    </div>
                   </div>
 
                   {/* Mode 1: Timed Quiz Controls */}
@@ -1679,11 +1826,40 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                             />
                           )}
 
-                          {/* Review helper message when 0 eligible */}
+                          {/* Review helper message when 0 eligible — offer retry, swap, or skip */}
                           {liveQ.phase === 'review' && (liveQ.stats?.eligible_count ?? 0) === 0 && (
-                            <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
-                              <SolarIcon name="alert-circle" className="w-4 h-4 shrink-0" />
-                              <span>هیچ پاسخ‌دهنده صحیح واجد شرایطی برای این سوال وجود ندارد. می‌توانید به انتظار سوال بعدی بروید.</span>
+                            <div className="p-4 rounded-2xl bg-amber-500/12 border border-amber-500/30 space-y-3">
+                              <div className="text-xs sm:text-sm font-bold text-amber-900 dark:text-amber-200 flex items-center gap-2">
+                                <SolarIcon name="alert-circle" className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" />
+                                <span>هیچ پاسخ‌دهنده صحیح واجد شرایطی برای این سوال وجود ندارد. می‌توانید سوال را تکرار کنید، با سوال دیگری تعویض کنید، یا به انتظار سوال بعدی بروید.</span>
+                              </div>
+                              <div className="flex flex-wrap gap-2">
+                                <button
+                                  type="button"
+                                  disabled={liveActionBusy}
+                                  onClick={() =>
+                                    requestConfirm({
+                                      title: 'تکرار همین سوال',
+                                      description: 'پاسخ‌های ثبت‌شده برای این سوال پاک می‌شود تا همه دوباره پاسخ دهند و شما پس از زدن «شروع و نمایش سوال» زمان را آغاز کنید.',
+                                      confirmLabel: 'تکرار سوال',
+                                      tone: 'warning',
+                                      icon: 'clock',
+                                      action: handleRetryCurrentQuestion,
+                                    })
+                                  }
+                                  className="px-4 py-2 rounded-full bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                                >
+                                  تکرار همین سوال
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={liveActionBusy}
+                                  onClick={() => void openSwapQuestionModal()}
+                                  className="px-4 py-2 rounded-full bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                                >
+                                  تعویض با سوال دیگر
+                                </button>
+                              </div>
                             </div>
                           )}
 
@@ -1878,17 +2054,48 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                           </button>
                         )}
 
-                        {/* Step 2: In review phase, clear button to launch synchronized 11-digit draw wheel */}
+                        {/* Step 2: In review phase, draw winner or allow retry/swap */}
                         {compStatus === 'running' && liveQ?.phase === 'review' && (
-                          <button
-                            type="button"
-                            disabled={liveActionBusy || (liveQ.stats?.eligible_count ?? 0) === 0}
-                            onClick={handleDrawCurrentQuestion}
-                            className="inline-flex items-center gap-2 bg-gradient-to-l from-[#e14974] to-[#f4824f] text-white px-6 py-2.5 rounded-full font-bold text-sm transition-all shadow-sm cursor-pointer disabled:opacity-45"
-                          >
-                            <SolarIcon name="gift" className="w-4 h-4" />
-                            <span>شروع قرعه‌کشی این سوال</span>
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              disabled={liveActionBusy || (liveQ.stats?.eligible_count ?? 0) === 0}
+                              onClick={handleDrawCurrentQuestion}
+                              className="inline-flex items-center gap-2 bg-gradient-to-l from-[#e14974] to-[#f4824f] text-white px-6 py-2.5 rounded-full font-bold text-sm transition-all shadow-sm cursor-pointer disabled:opacity-45"
+                            >
+                              <SolarIcon name="gift" className="w-4 h-4" />
+                              <span>شروع قرعه‌کشی این سوال</span>
+                            </button>
+                            {(liveQ.stats?.eligible_count ?? 0) > 0 && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={liveActionBusy}
+                                  onClick={() =>
+                                    requestConfirm({
+                                      title: 'تکرار همین سوال',
+                                      description: 'پاسخ‌های ثبت‌شده برای این سوال پاک می‌شود و کاربران به اتاق انتظار بازمی‌گردند.',
+                                      confirmLabel: 'تکرار سوال',
+                                      tone: 'warning',
+                                      icon: 'clock',
+                                      action: handleRetryCurrentQuestion,
+                                    })
+                                  }
+                                  className="px-4 py-2.5 rounded-full bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-300 text-xs font-bold cursor-pointer disabled:opacity-50"
+                                >
+                                  تکرار سوال
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={liveActionBusy}
+                                  onClick={() => void openSwapQuestionModal()}
+                                  className="px-4 py-2.5 rounded-full bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 text-xs font-bold cursor-pointer disabled:opacity-50"
+                                >
+                                  تعویض سوال
+                                </button>
+                              </>
+                            )}
+                          </>
                         )}
 
                         {/* Step 3: Next question waiting room (available after review or drawn) */}
@@ -2716,7 +2923,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                             className="w-4 h-4 accent-[#e14974] rounded mt-1 shrink-0 cursor-pointer"
                           />
                           <div className="space-y-0.5">
-                            <span className="text-xs text-[#e14974] dark:text-rose-400 font-bold tabular-nums">رتبه {w.rank}</span>
+                            <span className="text-xs text-[#e14974] dark:text-rose-400 font-bold tabular-nums">
+                              {formatWinnerBadge(w, settings?.winner_rank_label)}
+                            </span>
                             <h4 className="text-slate-900 dark:text-white font-bold">{w.first_name} {w.last_name}</h4>
                             <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
                               <span className="tabular-nums" dir="ltr">{w.mobile}</span>
@@ -2939,6 +3148,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                           { toggleKey: 'show_nav_draw' as const, labelKey: 'nav_draw_label' as const, title: 'لینک قرعه‌کشی زنده' },
                           { toggleKey: 'show_nav_ticket' as const, labelKey: 'nav_ticket_label' as const, title: 'لینک پیگیری بلیت' },
                           { toggleKey: 'show_nav_presentation' as const, labelKey: 'nav_presentation_label' as const, title: 'لینک ارائه کلیدی (پاورپوینت)' },
+                          { toggleKey: 'show_nav_timeline' as const, labelKey: 'nav_timeline_label' as const, title: 'لینک سین جلسه (زمان‌بندی برنامه)' },
                         ].map((item) => (
                           <div
                             key={item.toggleKey}
@@ -3073,6 +3283,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                             type="text"
                             value={settings.register_button_text || ''}
                             onChange={(e) => setSettings({ ...settings, register_button_text: e.target.value })}
+                            className={inputClass}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="p-4 rounded-2xl bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-white/10 space-y-3">
+                        <label className="flex items-center gap-2.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={(settings.registration_open ?? 1) === 1}
+                            onChange={(e) => setSettings({ ...settings, registration_open: e.target.checked ? 1 : 0 })}
+                            className="w-4 h-4 accent-[#e14974]"
+                          />
+                          <span className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                            دکمه ثبت‌نام در صفحه اصلی فعال باشد (امکان ثبت‌نام عمومی)
+                          </span>
+                        </label>
+                        <div>
+                          <label className={labelClass}>پیام نمایشی هنگام بسته بودن ثبت‌نام</label>
+                          <input
+                            type="text"
+                            value={settings.registration_closed_message || ''}
+                            onChange={(e) => setSettings({ ...settings, registration_closed_message: e.target.value })}
+                            placeholder="مهلت ثبت‌نام رویداد به پایان رسیده است."
                             className={inputClass}
                           />
                         </div>
@@ -3279,6 +3513,47 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                             </span>
                           </div>
                         </label>
+                      </div>
+
+                      {/* Configurable Winner Position Label (replaces "رتبه") */}
+                      <div className="pt-5 border-t border-slate-100 dark:border-white/5 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className={`${labelClass} !mb-0`}>
+                            برچسب نمایش شماره برنده (به جای «رتبه»)
+                          </label>
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gradient-to-l from-[#e14974] to-[#f4824f] text-white text-[11px] font-bold tabular-nums">
+                            پیش‌نمایش: {(settings.winner_rank_label || '').trim() || 'سوال'} ۱
+                          </span>
+                        </div>
+                        <div className="flex flex-col sm:flex-row gap-3">
+                          <input
+                            type="text"
+                            maxLength={40}
+                            value={settings.winner_rank_label ?? 'سوال'}
+                            onChange={(e) => setSettings({ ...settings, winner_rank_label: e.target.value })}
+                            placeholder="مثلاً: سوال یا برنده سوال شماره"
+                            className={`${inputClass} sm:max-w-xs`}
+                          />
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {['سوال', 'برنده سوال', 'برنده سوال شماره', 'جایزه', 'قرعه‌کشی', 'نفر'].map((preset) => (
+                              <button
+                                key={preset}
+                                type="button"
+                                onClick={() => setSettings({ ...settings, winner_rank_label: preset })}
+                                className={`px-3 py-1.5 rounded-full text-xs font-bold transition-colors cursor-pointer ${
+                                  ((settings.winner_rank_label || '').trim() || 'سوال') === preset
+                                    ? 'bg-[#e14974] text-white'
+                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                                }`}
+                              >
+                                {preset}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          این عبارت در صفحه پایانی مسابقه، صفحه قرعه‌کشی زنده، مودال اعلام برنده و گزارش‌های پنل مدیریت به جای کلمه «رتبه» نمایش داده می‌شود.
+                        </p>
                       </div>
                     </div>
                   )}
@@ -3629,6 +3904,40 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
             </div>
           )}
 
+          {/* Reports & Analytics Tab */}
+          {activeTab === 'reports' && (
+            <AdminReportsTab
+              winnerRankLabel={settings?.winner_rank_label}
+              onNotice={flashNotice}
+              requestConfirm={requestConfirm}
+            />
+          )}
+
+          {/* Event-Day Present Attendees Tab */}
+          {activeTab === 'attendance' && (
+            <AttendanceAdminTab navigate={navigate} onNotice={flashNotice} />
+          )}
+
+          {/* Event Timeline («سین جلسه») Live Controller Tab */}
+          {activeTab === 'timeline' && (
+            <TimelineAdminTab
+              settings={settings}
+              onSettingsChanged={(updated) => setSettings(updated)}
+              navigate={navigate}
+              onNotice={(message, tone) => flashNotice(tone !== 'error', message)}
+              requestConfirm={(cfg) =>
+                requestConfirm({
+                  title: cfg.title,
+                  description: cfg.message,
+                  confirmLabel: cfg.confirmLabel || 'تأیید',
+                  tone: cfg.tone,
+                  icon: cfg.icon,
+                  action: cfg.onConfirm,
+                })
+              }
+            />
+          )}
+
           {/* Presentation Slides & Live Presenter Tab */}
           {activeTab === 'presentation' && (
             <PresentationAdminTab
@@ -3789,6 +4098,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
         open={adminWinnerModalOpen && stats?.currentLiveQuestion?.phase === 'drawn'}
         winner={stats?.currentLiveQuestion?.winner || null}
         questionIndex={stats?.currentLiveQuestion?.index}
+        rankLabelPrefix={settings?.winner_rank_label}
         maskMiddleThree={true}
         onClose={() => setAdminWinnerModalOpen(false)}
         primaryActionLabel={
@@ -3801,6 +4111,89 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
         primaryActionDisabled={liveActionBusy}
         onPrimaryAction={handleNextQuestion}
       />
+
+      {/* Swap Replacement Question Picker Modal */}
+      {swapModalOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[125] flex items-end sm:items-center justify-center p-0 sm:p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="انتخاب سوال جایگزین"
+            dir="rtl"
+          >
+            <div
+              className="absolute inset-0 bg-slate-950/60 backdrop-blur-sm"
+              onClick={() => !liveActionBusy && setSwapModalOpen(false)}
+            />
+            <div className="relative w-full sm:max-w-xl max-h-[85vh] flex flex-col bg-white dark:bg-[#111629] border-t sm:border border-white/80 dark:border-white/10 rounded-t-[2rem] sm:rounded-[2rem] shadow-2xl overflow-hidden">
+              <div className="p-5 sm:p-6 border-b border-slate-100 dark:border-white/10 flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-lg font-black text-slate-900 dark:text-white">انتخاب سوال جایگزین</h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    یکی از سوالات فعال را انتخاب کنید تا جایگزین سوال فعلی شود و همه به اتاق انتظار آن منتقل شوند.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => !liveActionBusy && setSwapModalOpen(false)}
+                  className="w-9 h-9 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer"
+                >
+                  <SolarIcon name="x" className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="px-5 sm:px-6 pt-3 pb-1">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={swapResetAnswers}
+                    onChange={(e) => setSwapResetAnswers(e.target.checked)}
+                    className="w-4 h-4 accent-[#e14974] rounded"
+                  />
+                  <span>پاک‌سازی پاسخ‌های قبلی سوال انتخاب‌شده (برای شروع کاملاً تازه)</span>
+                </label>
+              </div>
+
+              <div className="p-5 sm:p-6 overflow-y-auto space-y-2.5">
+                {swapLoading ? (
+                  <div className="py-10 text-center text-sm text-slate-500 dark:text-slate-400">
+                    در حال بارگذاری لیست سوالات...
+                  </div>
+                ) : swapCandidates.length === 0 ? (
+                  <div className="py-10 text-center text-sm text-slate-500 dark:text-slate-400">
+                    سوال فعال دیگری برای جایگزینی وجود ندارد.
+                  </div>
+                ) : (
+                  swapCandidates.map((q) => (
+                    <button
+                      key={q.id}
+                      type="button"
+                      disabled={liveActionBusy}
+                      onClick={() => void handleConfirmSwapQuestion(q.id)}
+                      className="w-full text-start p-4 rounded-2xl border border-slate-200 dark:border-white/10 bg-slate-50/80 dark:bg-slate-950/60 hover:border-indigo-400 hover:bg-indigo-500/8 transition-all cursor-pointer disabled:opacity-50 space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                        <span>سوال #{q.order_index || q.id}</span>
+                        <span>{q.time_limit} ثانیه · {q.points} امتیاز</span>
+                      </div>
+                      <p className="text-sm font-bold text-slate-900 dark:text-white leading-relaxed">
+                        {q.text}
+                      </p>
+                      {q.correct_answer && (
+                        <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                          پاسخ صحیح: {q.correct_answer}
+                        </p>
+                      )}
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

@@ -46,16 +46,25 @@ export interface EventSettings {
   current_question_ends_at: string | null;
   current_question_winner: LiveWinnerCard | null;
   digit_animation_speed: number;
+  winner_rank_label: string;
   show_nav_home: number;
   show_nav_competition: number;
   show_nav_draw: number;
   show_nav_ticket: number;
   show_nav_presentation: number;
+  show_nav_timeline: number;
   nav_home_label: string;
   nav_competition_label: string;
   nav_draw_label: string;
   nav_ticket_label: string;
   nav_presentation_label: string;
+  nav_timeline_label: string;
+  timeline_active: number;
+  timeline_title: string;
+  timeline_subtitle: string;
+  timeline_current_index: number;
+  registration_open: number;
+  registration_closed_message: string;
   presentation_title: string;
   presentation_subtitle: string;
   presentation_active: number;
@@ -96,6 +105,7 @@ export interface LiveWinnerCard {
   mobile: string;
   selected_answer?: string;
   question_id?: number;
+  question_number?: number | null;
   question_text?: string;
   rank: number;
   prize_title: string;
@@ -112,6 +122,9 @@ export interface Registrant {
   token: string;
   registered_at: string;
   present: number;
+  checked_in_at?: string | null;
+  checked_in_by?: string | null;
+  checkin_source?: 'registered' | 'walkin' | null;
 }
 
 export interface Question {
@@ -153,6 +166,7 @@ export interface Winner {
   national_id?: string;
   organization?: string;
   question_id?: number | null;
+  question_number?: number | null;
   question_text?: string | null;
   selected_answer?: string | null;
 }
@@ -163,4 +177,149 @@ export interface AuditLog {
   details: string | null;
   timestamp: string;
 }
+
+export interface ReportQuestionRespondent {
+  session_id: number;
+  registrant_id: number;
+  first_name: string;
+  last_name: string;
+  mobile: string;
+  national_id: string;
+  organization: string;
+  selected_answer: string;
+  is_correct: number;
+  has_won: boolean;
+  is_question_winner: boolean;
+  eligible: boolean;
+  answered_at: string;
+}
+
+export interface ReportQuestionSummary {
+  id: number;
+  number: number;
+  text: string;
+  type: string;
+  options: string[];
+  correct_answer: string;
+  points: number;
+  time_limit: number;
+  active: number;
+  total_answered: number;
+  correct_count: number;
+  wrong_count: number;
+  accuracy_percent: number;
+  eligible_count: number;
+  winner: Winner | null;
+  respondents: ReportQuestionRespondent[];
+}
+
+export interface ReportParticipantAnswer {
+  question_id: number;
+  question_number: number;
+  question_text: string;
+  selected_answer: string;
+  correct_answer: string;
+  is_correct: number;
+  points: number;
+  answered_at: string;
+}
+
+export interface ReportParticipantSummary {
+  registrant_id: number;
+  session_id: number;
+  first_name: string;
+  last_name: string;
+  mobile: string;
+  national_id: string;
+  organization: string;
+  total_answered: number;
+  correct_count: number;
+  wrong_count: number;
+  score: number;
+  accuracy_percent: number;
+  has_won: boolean;
+  won_prizes: string[];
+  status: string;
+  answers: ReportParticipantAnswer[];
+}
+
+export interface ReportOrganizationStat {
+  name: string;
+  total_registrants: number;
+  total_participants: number;
+  total_answers: number;
+  total_correct: number;
+  total_wrong: number;
+}
+
+export interface ReportOverview {
+  summary: {
+    total_registrants: number;
+    total_participants: number;
+    total_answers: number;
+    total_correct: number;
+    total_wrong: number;
+    accuracy_percent: number;
+    total_questions: number;
+    total_winners: number;
+    completion_rate: number;
+  };
+  questions: ReportQuestionSummary[];
+  participants: ReportParticipantSummary[];
+  organizations: ReportOrganizationStat[];
+  winners: Winner[];
+}
+
+export interface TimelineItem {
+  id: number;
+  title: string;
+  description: string;
+  time_label: string;
+  speaker: string;
+  icon: string;
+  action_label: string;
+  action_route: string;
+  order_index: number;
+}
+
+export interface TimelineStatePayload {
+  items: TimelineItem[];
+  current_index: number;
+  completed_all: boolean;
+  title: string;
+  subtitle: string;
+  active: number;
+  updated_at: number;
+}
+
+export interface CheckinAttendee {
+  id: number;
+  first_name: string;
+  last_name: string;
+  mobile: string;
+  national_id?: string;
+  organization: string;
+  present: number;
+  registered_at: string;
+  checked_in_at: string | null;
+  checked_in_by: string | null;
+  checkin_source: 'registered' | 'walkin' | null;
+}
+
+export interface AttendanceSummary {
+  total_registered: number;
+  present_count: number;
+  pre_registered_present: number;
+  walkin_count: number;
+  absent_count: number;
+  recent_checkins?: CheckinAttendee[];
+}
+
+export interface AttendancePayload {
+  summary: AttendanceSummary;
+  present_list: CheckinAttendee[];
+  absent_list: CheckinAttendee[];
+  has_checkin_passcode: boolean;
+}
+
 

@@ -2,11 +2,13 @@ import React, { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { SolarIcon } from './SolarIcon';
 import { LiveWinnerCard } from '../types';
+import { formatWinnerBadge, maskMiddleThreeMobile } from '../utils/winnerLabel';
 
 interface WinnerRevealModalProps {
   open: boolean;
   winner: LiveWinnerCard | null;
   questionIndex?: number;
+  rankLabelPrefix?: string;
   onClose: () => void;
   /** Optional primary action (e.g. admin "انتظار سوال بعدی") */
   primaryActionLabel?: string;
@@ -16,18 +18,11 @@ interface WinnerRevealModalProps {
   maskMiddleThree?: boolean;
 }
 
-function formatMaskedThree(mobile: string): string {
-  const safe = String(mobile || '').trim();
-  if (!safe) return '***';
-  if (safe.includes('*')) return safe;
-  if (safe.length < 8) return '***';
-  return `${safe.slice(0, 4)}***${safe.slice(-4)}`;
-}
-
 export const WinnerRevealModal: React.FC<WinnerRevealModalProps> = ({
   open,
   winner,
   questionIndex,
+  rankLabelPrefix,
   onClose,
   primaryActionLabel,
   onPrimaryAction,
@@ -45,9 +40,16 @@ export const WinnerRevealModal: React.FC<WinnerRevealModalProps> = ({
 
   if (!open || !winner || typeof document === 'undefined') return null;
 
-  const displayMobile = maskMiddleThree ? formatMaskedThree(winner.mobile) : winner.mobile;
-  const headingLabel =
-    winner.prize_title || (typeof questionIndex === 'number' ? `برنده سوال ${questionIndex + 1}` : 'برنده قرعه‌کشی');
+  const displayMobile = maskMiddleThree ? maskMiddleThreeMobile(winner.mobile) : winner.mobile;
+  const badgeLabel = formatWinnerBadge(
+    {
+      ...winner,
+      question_number:
+        winner.question_number ?? (typeof questionIndex === 'number' ? questionIndex + 1 : null)
+    },
+    rankLabelPrefix
+  );
+  const headingLabel = winner.prize_title || `برنده ${badgeLabel}`;
 
   return createPortal(
     <div

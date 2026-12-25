@@ -443,6 +443,41 @@ export const SolarIcon: React.FC<SolarIconProps> = ({ name, className = 'w-5 h-5
           <path d="M20 14V19C20 20.1 19.1 21 18 21H5C3.9 21 3 20.1 3 19V6C3 4.9 3.9 4 5 4H10" />
         </svg>
       );
+    case 'mic':
+      return (
+        <svg {...baseProps}>
+          <rect x="9" y="3" width="6" height="11" rx="3" />
+          <path d="M5 11C5 14.866 8.13401 18 12 18C15.866 18 19 14.866 19 11" />
+          <path d="M12 18V21M9 21H15" />
+        </svg>
+      );
+    case 'coffee':
+      return (
+        <svg {...baseProps}>
+          <path d="M4 9H16V15C16 18.3137 13.3137 21 10 21C6.68629 21 4 18.3137 4 15V9Z" />
+          <path d="M16 10H18C19.6569 10 21 11.3431 21 13C21 14.6569 19.6569 16 18 16H16" />
+          <path d="M7 3V6M10 2V6M13 3V6" />
+        </svg>
+      );
+    case 'flag':
+      return (
+        <svg {...baseProps}>
+          <path d="M5 21V4" />
+          <path d="M5 4H16L14 8.5L16 13H5" />
+        </svg>
+      );
+    case 'play':
+      return (
+        <svg {...baseProps}>
+          <polygon points="7,5 19,12 7,19" />
+        </svg>
+      );
+    case 'check':
+      return (
+        <svg {...baseProps}>
+          <path d="M5 13L9.5 17.5L19 7" />
+        </svg>
+      );
     default:
       return null;
   }

@@ -165,6 +165,14 @@ export const HomeRegister: React.FC<HomeRegisterProps> = ({ settings, onRegister
 
   const registerBtnLabel = settings?.register_button_text?.trim() || 'ثبت‌نام در رویداد';
   const formHeading = settings?.register_form_title?.trim() || '';
+  const registrationOpen = (settings?.registration_open ?? 1) === 1;
+  const registrationClosedMessage = settings?.registration_closed_message?.trim() || 'مهلت ثبت‌نام رویداد به پایان رسیده است.';
+
+  useEffect(() => {
+    if (!registrationOpen && isSheetMounted && !successData) {
+      closeSheet();
+    }
+  }, [registrationOpen]);
 
   return (
     <div className="flex-grow flex items-center justify-center px-3 sm:px-6 lg:px-8 py-4 sm:py-8 lg:py-10">
@@ -201,19 +209,26 @@ export const HomeRegister: React.FC<HomeRegisterProps> = ({ settings, onRegister
               </p>
             )}
 
-            {/* Primary CTA Button — Opens Responsive Floating Bottom Sheet */}
+            {/* Primary CTA Button — Or Closed Registration Notice */}
             <div className="flex flex-wrap items-center justify-center lg:justify-start gap-4">
-              <button
-                type="button"
-                onClick={openSheet}
-                className="group inline-flex items-center justify-center gap-3 px-9 sm:px-11 py-4 rounded-full bg-gradient-to-l from-[#e14974] via-[#f0606b] to-[#f4824f] text-white font-bold text-sm sm:text-base shadow-[0_14px_34px_-8px_rgba(240,96,107,0.62)] hover:shadow-[0_18px_42px_-8px_rgba(240,96,107,0.78)] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 cursor-pointer whitespace-nowrap min-h-[52px] focus:outline-none focus-visible:ring-4 focus-visible:ring-rose-500/30"
-              >
-                <span>{successData ? 'مشاهده بلیت صادرشده' : registerBtnLabel}</span>
-                <SolarIcon
-                  name={successData ? 'ticket' : 'arrow-left'}
-                  className="w-5 h-5 transition-transform duration-200 group-hover:-translate-x-1"
-                />
-              </button>
+              {registrationOpen || successData ? (
+                <button
+                  type="button"
+                  onClick={openSheet}
+                  className="group inline-flex items-center justify-center gap-3 px-9 sm:px-11 py-4 rounded-full bg-gradient-to-l from-[#e14974] via-[#f0606b] to-[#f4824f] text-white font-bold text-sm sm:text-base shadow-[0_14px_34px_-8px_rgba(240,96,107,0.62)] hover:shadow-[0_18px_42px_-8px_rgba(240,96,107,0.78)] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 cursor-pointer whitespace-nowrap min-h-[52px] focus:outline-none focus-visible:ring-4 focus-visible:ring-rose-500/30"
+                >
+                  <span>{successData ? 'مشاهده بلیت صادرشده' : registerBtnLabel}</span>
+                  <SolarIcon
+                    name={successData ? 'ticket' : 'arrow-left'}
+                    className="w-5 h-5 transition-transform duration-200 group-hover:-translate-x-1"
+                  />
+                </button>
+              ) : (
+                <div className="inline-flex items-center gap-2.5 px-5 py-3.5 rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-200 text-sm font-semibold">
+                  <SolarIcon name="lock" className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+                  <span>{registrationClosedMessage}</span>
+                </div>
+              )}
             </div>
 
             {/* Quiet Unboxed Event Metadata (Zero-Pill Discipline) */}
