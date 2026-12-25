@@ -81,6 +81,9 @@ const LOG_ACTION_LABELS: Record<string, string> = {
   DELETE_REGISTRANTS_BULK: 'حذف انتخابی ثبت‌نام‌ها',
   DELETE_REGISTRANTS_ALL: 'حذف کلی ثبت‌نام‌ها',
   DELETE_QUESTION: 'حذف سوال',
+  BULK_TOGGLE_QUESTIONS: 'تغییر وضعیت سوالات',
+  SELECT_RANDOM_QUESTIONS: 'انتخاب تصادفی سوالات مسابقه',
+  RESET_DEFAULT_QUESTIONS: 'بازنشانی سوالات استاندارد همایش',
   DELETE_QUESTIONS_BULK: 'حذف انتخابی سوالات',
   DELETE_QUESTIONS_ALL: 'حذف کلی سوالات',
   DELETE_PARTICIPANT: 'حذف شرکت‌کننده',
@@ -284,6 +287,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
   const [correctIndex, setCorrectIndex] = useState<number>(0);
   const [qPoints, setQPoints] = useState(10);
   const [qTime, setQTime] = useState(30);
+  const [qActive, setQActive] = useState(true);
+  const [questionFilter, setQuestionFilter] = useState<'all' | 'active' | 'bank'>('all');
+  const [randomPickCount, setRandomPickCount] = useState(10);
+  const [questionBusy, setQuestionBusy] = useState(false);
 
   const [selectedParticipantResult, setSelectedParticipantResult] = useState<any>(null);
   const [showParticipantModal, setShowParticipantModal] = useState(false);
@@ -1086,7 +1093,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
       correct_answer: correctAns,
       points: qPoints,
       time_limit: qTime,
-      order_index: editingQuestion?.order_index || questions.length + 1
+      order_index: editingQuestion?.order_index || questions.length + 1,
+      active: qActive ? 1 : 0
     };
 
     await api.saveQuestion(data, !!editingQuestion);
@@ -1106,6 +1114,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
     setCorrectIndex(cIdx >= 0 ? cIdx : 0);
     setQPoints(q.points);
     setQTime(q.time_limit);
+    setQActive(q.active === 1);
     setShowQuestionModal(true);
   };
 
@@ -1117,7 +1126,84 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
     setCorrectIndex(0);
     setQPoints(10);
     setQTime(30);
+    setQActive(true);
     setShowQuestionModal(true);
+  };
+
+  const handleToggleQuestionActive = async (q: Question) => {
+    setQuestionBusy(true);
+    try {
+      const nextActive = q.active === 1 ? 0 : 1;
+      await api.saveQuestion({ id: q.id, active: nextActive }, true);
+      flashNotice(
+        true,
+        nextActive === 1
+          ? 'سوال به لیست مسابقه فعال اضافه شد.'
+          : 'سوال به بانک سوالات منتقل شد (از مسابقه فعلی خارج شد).'
+      );
+      await loadAdminData();
+    } catch (err: any) {
+      flashNotice(false, err?.response?.data?.error || 'خطا در تغییر وضعیت سوال.');
+    } finally {
+      setQuestionBusy(false);
+    }
+  };
+
+  const handleBulkToggleQuestionsActive = async (active: boolean) => {
+    if (selectedQuestions.length === 0) return;
+    setQuestionBusy(true);
+    try {
+      const res = await api.bulkSetQuestionsActive(selectedQuestions, active);
+      setSelectedQuestions([]);
+      flashNotice(
+        true,
+        `${res.updated} سوال ${active ? 'برای مسابقه فعال شد' : 'به بانک منتقل شد'} (${res.active_count} سوال فعال از ${res.total_count}).`
+      );
+      await loadAdminData();
+    } catch (err: any) {
+      flashNotice(false, err?.response?.data?.error || 'خطا در تغییر گروهی وضعیت سوالات.');
+    } finally {
+      setQuestionBusy(false);
+    }
+  };
+
+  const handleSelectRandomQuestions = async () => {
+    if (questions.length === 0) return;
+    setQuestionBusy(true);
+    try {
+      const desired = Math.min(questions.length, Math.max(1, Number(randomPickCount) || 10));
+      const res = await api.selectRandomQuestions(desired);
+      setSelectedQuestions([]);
+      flashNotice(
+        true,
+        `${res.active_count} سوال به‌صورت تصادفی از مجموع ${res.total_count} سوال بانک برای مسابقه انتخاب شد.`
+      );
+      await loadAdminData();
+    } catch (err: any) {
+      flashNotice(false, err?.response?.data?.error || 'خطا در انتخاب تصادفی سوالات.');
+    } finally {
+      setQuestionBusy(false);
+    }
+  };
+
+  const requestResetDefaultQuestions = () => {
+    requestConfirm({
+      title: 'بارگذاری ۱۰ سوال استاندارد همایش',
+      description: 'تمام سوالات فعلی بانک جایگزین ۱۰ سوال تخصصی و استاندارد همایش امنیت سایبری می‌شوند. آیا ادامه می‌دهید؟',
+      confirmLabel: 'بارگذاری سوالات',
+      tone: 'danger',
+      action: async () => {
+        setQuestionBusy(true);
+        try {
+          const res = await api.resetDefaultQuestions();
+          setSelectedQuestions([]);
+          flashNotice(true, `${res.total_count} سوال استاندارد همایش با موفقیت بارگذاری و فعال شدند.`);
+          await loadAdminData();
+        } finally {
+          setQuestionBusy(false);
+        }
+      }
+    });
   };
 
   const handleDeleteQuestion = (q: Question) => {
@@ -2443,16 +2529,42 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
           })()}
 
           {/* Questions Page */}
-          {activeTab === 'questions' && (
+          {activeTab === 'questions' && (() => {
+            const activeQuestionsList = questions.filter((q) => q.active === 1);
+            const activeCount = activeQuestionsList.length;
+            const bankCount = questions.length - activeCount;
+            const activeIndexMap = new Map<number, number>();
+            activeQuestionsList.forEach((aq, i) => activeIndexMap.set(aq.id, i + 1));
+            const filteredQuestions = questions.filter((q) => {
+              if (questionFilter === 'active') return q.active === 1;
+              if (questionFilter === 'bank') return q.active !== 1;
+              return true;
+            });
+
+            return (
             <div className={cardClass}>
               <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
-                <h3 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
-                  مدیریت سوالات مسابقه{' '}
-                  <span className="text-sm font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
-                    ({questions.length})
-                  </span>
-                </h3>
+                <div>
+                  <h3 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
+                    بانک سوالات و انتخاب سوالات مسابقه{' '}
+                    <span className="text-sm font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                      ({activeCount} فعال از {questions.length})
+                    </span>
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    می‌توانید ده‌ها سوال در بانک نگه دارید و فقط سوالات دلخواه (مثلاً ۱۰ تا) را برای نمایش روی صفحه و قرعه‌کشی فعال کنید.
+                  </p>
+                </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={questionBusy}
+                    onClick={requestResetDefaultQuestions}
+                    className="inline-flex items-center gap-1.5 bg-indigo-500/12 hover:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 px-3.5 py-2.5 rounded-full text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                  >
+                    <SolarIcon name="sparkles" className="w-4 h-4" />
+                    <span>۱۰ سوال همایش</span>
+                  </button>
                   <label className="inline-flex items-center gap-2 bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 px-4 py-2.5 rounded-full text-xs sm:text-sm font-bold transition-all shadow-sm cursor-pointer whitespace-nowrap">
                     <SolarIcon name="upload" className="w-4 h-4" />
                     <span>{sectionImporting === 'questions' ? 'در حال ایمپورت...' : 'ایمپورت'}</span>
@@ -2472,16 +2584,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                     <SolarIcon name="download" className="w-4 h-4" />
                     <span>خروجی</span>
                   </button>
-                  {selectedQuestions.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={requestDeleteSelectedQuestions}
-                      className="inline-flex items-center gap-1.5 bg-red-600 hover:bg-red-500 text-white px-4 py-2.5 rounded-full text-xs sm:text-sm font-bold transition-all shadow-sm cursor-pointer whitespace-nowrap tabular-nums"
-                    >
-                      <SolarIcon name="trash" className="w-4 h-4" />
-                      <span>حذف انتخاب‌شده ({selectedQuestions.length})</span>
-                    </button>
-                  )}
                   {questions.length > 0 && (
                     <button
                       type="button"
@@ -2499,32 +2601,143 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                 </div>
               </div>
 
+              {/* Bank Summary + Random Picker */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 mb-5">
+                <div className="lg:col-span-7 grid grid-cols-3 gap-2.5">
+                  <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-white/10">
+                    <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">کل بانک سوالات</div>
+                    <div className="text-xl font-black text-slate-900 dark:text-white tabular-nums mt-0.5">{questions.length}</div>
+                  </div>
+                  <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/25">
+                    <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">فعال در مسابقه</div>
+                    <div className="flex items-baseline gap-1.5 mt-0.5">
+                      <span className="text-xl font-black text-emerald-600 dark:text-emerald-400 tabular-nums">{activeCount}</span>
+                      <span className="text-[10px] font-semibold text-emerald-700/80 dark:text-emerald-300/80">
+                        ({activeCount} قرعه‌کشی)
+                      </span>
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-2xl bg-slate-100/70 dark:bg-slate-900/60 border border-slate-200/80 dark:border-white/10">
+                    <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">ذخیره در بانک</div>
+                    <div className="text-xl font-black text-slate-600 dark:text-slate-300 tabular-nums mt-0.5">{bankCount}</div>
+                  </div>
+                </div>
+
+                <div className="lg:col-span-5 p-3 rounded-2xl bg-indigo-500/[0.06] dark:bg-indigo-500/[0.1] border border-indigo-500/20 flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-indigo-900 dark:text-indigo-200">
+                    انتخاب تصادفی برای مسابقه:
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={1}
+                      max={Math.max(1, questions.length)}
+                      value={randomPickCount}
+                      onChange={(e) => setRandomPickCount(Math.max(1, Number(e.target.value) || 1))}
+                      aria-label="تعداد سوال تصادفی"
+                      className="w-16 bg-white dark:bg-slate-950 border border-indigo-300/70 dark:border-indigo-500/40 rounded-xl px-2 py-1.5 text-center text-xs font-black tabular-nums text-slate-900 dark:text-white focus:outline-none"
+                    />
+                    <span className="text-xs text-slate-600 dark:text-slate-300">سوال</span>
+                    <button
+                      type="button"
+                      disabled={questionBusy || questions.length === 0}
+                      onClick={handleSelectRandomQuestions}
+                      className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      اعمال
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Filter Pills + Select All + Bulk Actions */}
               {questions.length > 0 && (
-                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 mb-4 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={questions.length > 0 && selectedQuestions.length === questions.length}
-                    onChange={() =>
-                      toggleAllIds(
-                        setSelectedQuestions,
-                        questions.map((q) => q.id),
-                        selectedQuestions
-                      )
-                    }
-                    className="w-4 h-4 accent-[#e14974] rounded cursor-pointer"
-                  />
-                  <span>انتخاب همه سوالات</span>
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-4 pb-3 border-b border-slate-100 dark:border-white/5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer select-none ml-2">
+                      <input
+                        type="checkbox"
+                        checked={filteredQuestions.length > 0 && filteredQuestions.every((q) => selectedQuestions.includes(q.id))}
+                        onChange={() =>
+                          toggleAllIds(
+                            setSelectedQuestions,
+                            filteredQuestions.map((q) => q.id),
+                            selectedQuestions
+                          )
+                        }
+                        className="w-4 h-4 accent-[#e14974] rounded cursor-pointer"
+                      />
+                      <span>انتخاب همه</span>
+                    </label>
+                    {([
+                      { id: 'all', label: `همه (${questions.length})` },
+                      { id: 'active', label: `فعال در مسابقه (${activeCount})` },
+                      { id: 'bank', label: `بانک / غیرفعال (${bankCount})` },
+                    ] as const).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setQuestionFilter(tab.id)}
+                        className={`px-3 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer tabular-nums ${
+                          questionFilter === tab.id
+                            ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {selectedQuestions.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={questionBusy}
+                        onClick={() => handleBulkToggleQuestionsActive(true)}
+                        className="px-3 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer tabular-nums disabled:opacity-50"
+                      >
+                        فعال در مسابقه ({selectedQuestions.length})
+                      </button>
+                      <button
+                        type="button"
+                        disabled={questionBusy}
+                        onClick={() => handleBulkToggleQuestionsActive(false)}
+                        className="px-3 py-1.5 rounded-full bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-800 dark:text-white text-xs font-bold cursor-pointer tabular-nums disabled:opacity-50"
+                      >
+                        انتقال به بانک ({selectedQuestions.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={requestDeleteSelectedQuestions}
+                        className="inline-flex items-center gap-1 bg-red-600 hover:bg-red-500 text-white px-3 py-1.5 rounded-full text-xs font-bold cursor-pointer tabular-nums"
+                      >
+                        <SolarIcon name="trash" className="w-3.5 h-3.5" />
+                        <span>حذف ({selectedQuestions.length})</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
 
               <div className="space-y-4">
-                {questions.map((q, idx) => {
+                {filteredQuestions.length === 0 ? (
+                  <div className="py-10 text-center text-sm text-slate-500 dark:text-slate-400">
+                    سوالی در این فیلتر وجود ندارد.
+                  </div>
+                ) : filteredQuestions.map((q, idx) => {
                   const checked = selectedQuestions.includes(q.id);
+                  const isActive = q.active === 1;
+                  const matchOrder = activeIndexMap.get(q.id);
                   return (
                     <div
                       key={q.id}
-                      className={`border-b border-slate-100 dark:border-white/5 pb-5 last:border-b-0 last:pb-0 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 rounded-2xl transition-colors ${
-                        checked ? 'bg-rose-500/8 dark:bg-rose-500/12 p-3 -mx-3' : ''
+                      className={`border-b border-slate-100 dark:border-white/5 pb-5 last:border-b-0 last:pb-0 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 rounded-2xl transition-all ${
+                        checked
+                          ? 'bg-rose-500/8 dark:bg-rose-500/12 p-3 -mx-3'
+                          : !isActive
+                            ? 'opacity-70 hover:opacity-100'
+                            : ''
                       }`}
                     >
                       <div className="flex items-start gap-3 min-w-0">
@@ -2536,8 +2749,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                           className="w-4 h-4 accent-[#e14974] rounded mt-1 shrink-0 cursor-pointer"
                         />
                         <div className="min-w-0">
-                          <div className="text-xs text-[#e14974] dark:text-rose-400 font-semibold mb-1.5 tabular-nums">
-                            سوال {idx + 1} · {q.type === 'true_false' ? 'بله / خیر' : 'چهارگزینه‌ای'} · امتیاز: {q.points} · زمان: {q.time_limit} ثانیه
+                          <div className="flex flex-wrap items-center gap-2 text-xs font-semibold mb-1.5 tabular-nums">
+                            {isActive ? (
+                              <span className="px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-black">
+                                مسابقه #{matchOrder}
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-lg bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-400 font-bold">
+                                بانک سوالات
+                              </span>
+                            )}
+                            <span className="text-[#e14974] dark:text-rose-400">
+                              {q.type === 'true_false' ? 'بله / خیر' : 'چهارگزینه‌ای'} · امتیاز: {q.points} · زمان: {q.time_limit} ثانیه
+                            </span>
                           </div>
                           <h4 className="text-slate-900 dark:text-white font-bold text-sm sm:text-base mb-3 leading-relaxed">
                             {q.text}
@@ -2559,6 +2783,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                         </div>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={questionBusy}
+                          onClick={() => handleToggleQuestionActive(q)}
+                          className={`px-3 py-2 rounded-xl text-xs font-bold cursor-pointer transition-colors whitespace-nowrap disabled:opacity-50 ${
+                            isActive
+                              ? 'bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-slate-100 dark:bg-slate-800 hover:bg-emerald-500/12 text-slate-600 dark:text-slate-300 hover:text-emerald-700 dark:hover:text-emerald-300'
+                          }`}
+                          title={isActive ? 'خارج کردن از مسابقه فعلی و نگهداری در بانک' : 'فعال کردن برای نمایش در مسابقه فعلی'}
+                        >
+                          {isActive ? 'در مسابقه ✓' : '+ افزودن به مسابقه'}
+                        </button>
                         <button
                           type="button"
                           onClick={() => openEditQuestion(q)}
@@ -2690,6 +2927,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                         </div>
                       </div>
 
+                      <label className="flex items-center gap-2.5 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer pt-1">
+                        <input
+                          type="checkbox"
+                          checked={qActive}
+                          onChange={(e) => setQActive(e.target.checked)}
+                          className="w-4 h-4 accent-emerald-600 rounded"
+                        />
+                        <span>فعال در مسابقه (روی صفحه نمایش داده شود و قرعه‌کشی داشته باشد)</span>
+                      </label>
+
                       <div className="flex justify-end gap-2.5 pt-3">
                         <button
                           type="button"
@@ -2708,7 +2955,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                 document.body
               )}
             </div>
-          )}
+            );
+          })()}
 
           {/* Participants Page */}
           {activeTab === 'participants' && (

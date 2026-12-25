@@ -146,6 +146,18 @@ export const api = {
     const res = await axios.delete(`/api/admin/questions/${id}`);
     return res.data;
   },
+  bulkSetQuestionsActive: async (ids: number[], active: boolean) => {
+    const res = await axios.post('/api/admin/questions/bulk-active', { ids, active: active ? 1 : 0 });
+    return res.data as { success: boolean; updated: number; active_count: number; total_count: number };
+  },
+  selectRandomQuestions: async (count: number) => {
+    const res = await axios.post('/api/admin/questions/select-random', { count });
+    return res.data as { success: boolean; active_count: number; total_count: number };
+  },
+  resetDefaultQuestions: async () => {
+    const res = await axios.post('/api/admin/questions/reset-default');
+    return res.data as { success: boolean; total_count: number; active_count: number };
+  },
   competitionAuth: async (query: string) => {
     const res = await axios.post('/api/competition/auth', { query });
     return res.data;

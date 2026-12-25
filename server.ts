@@ -1223,141 +1223,155 @@ if (ENV_ADMIN_PASSWORD.length === 0 && store.admin_users.length === 0) {
   persistStore();
 }
 
-// Seed default 10 cybersecurity questions (and safely upgrade existing 5-question default stores)
+// Seed default 10 conference-grade cybersecurity questions (calibrated for ~50% IT officers & ~50% general attendees)
 const DEFAULT_CYBER_QUESTIONS = [
   {
-    text: 'کدام‌یک از روش‌های زیر نمونه بارز مهندسی اجتماعی (Social Engineering) محسوب می‌شود؟',
+    text: 'اصل کلیدی در معماری امنیت «اعتماد صفر» (Zero Trust) چیست؟',
     type: 'multiple_choice',
     options: JSON.stringify([
-      'ارسال ایمیل جعلی با ظاهر سازمان معتبر برای سرقت رمز عبور (فیشینگ)',
-      'نفوذ به پورت‌های باز سرور با اسکنر آسیب‌پذیری',
-      'استفاده از آنتی‌ویروس آپدیت‌نشده',
-      'تنظیم نادرست فایروال'
+      'هیچ کاربر یا دستگاهی، حتی در شبکه داخلی، به‌صورت پیش‌فرض قابل اعتماد نیست و باید پیوسته احراز هویت و مجوزسنجی شود',
+      'تمام ترافیک شبکه داخلی بدون بررسی و تنها با تکیه بر فایروال مرزی مجاز شناخته می‌شود',
+      'اتصال کاربران به سرورهای سازمانی صرفاً با استفاده از VPN از هرگونه احراز هویت دیگر بی‌نیاز می‌شود',
+      'تمامی سرویس‌های سازمانی باید به‌صورت کامل از شبکه اینترنت و دسترسی‌های از راه دور قطع شوند'
     ]),
-    correct_answer: 'ارسال ایمیل جعلی با ظاهر سازمان معتبر برای سرقت رمز عبور (فیشینگ)',
+    correct_answer: 'هیچ کاربر یا دستگاهی، حتی در شبکه داخلی، به‌صورت پیش‌فرض قابل اعتماد نیست و باید پیوسته احراز هویت و مجوزسنجی شود',
     points: 10,
     time_limit: 30,
     order_index: 1
   },
   {
-    text: 'استفاده از احراز هویت چندمرحله‌ای (MFA) چقدر در جلوگیری از نفوذهای غیرمجاز موثر است؟',
-    type: 'true_false',
-    options: JSON.stringify(['صحیح', 'غلط']),
-    correct_answer: 'صحیح',
+    text: 'در طرح تداوم کسب‌وکار (BCP)، تفاوت اصلی شاخص‌های RPO و RTO چیست؟',
+    type: 'multiple_choice',
+    options: JSON.stringify([
+      'RPO حداکثر داده قابل‌قبول برای از دست رفتن بر حسب زمان است و RTO حداکثر زمان مجاز برای بازیابی سرویس',
+      'RPO حداکثر زمان مجاز برای قطعی سیستم است و RTO حداکثر حجم داده قابل ذخیره‌سازی در بکاپ',
+      'RPO مربوط به بازیابی سخت‌افزار شبکه و RTO مربوط به زمان کشف نفوذ در مرکز عملیات امنیت است',
+      'هر دو شاخص دقیقاً یک مفهوم دارند و تنها برای تفکیک سرورهای داخلی و ابری استفاده می‌شوند'
+    ]),
+    correct_answer: 'RPO حداکثر داده قابل‌قبول برای از دست رفتن بر حسب زمان است و RTO حداکثر زمان مجاز برای بازیابی سرویس',
     points: 10,
     time_limit: 30,
     order_index: 2
   },
   {
-    text: 'وظیفه اصلی یک سامانه دیواره آتش (Firewall) در شبکه چیست؟',
+    text: 'مؤثرترین راهکار برای اطمینان از غیرقابل‌تخریب بودن نسخه‌های پشتیبان در برابر باج‌افزارهای پیشرفته چیست؟',
     type: 'multiple_choice',
     options: JSON.stringify([
-      'افزایش سرعت اینترنت',
-      'کنترل ترافیک ورودی و خروجی بر اساس قوانین امنیتی مشخص',
-      'رمزنگاری تمام فایل‌های هارد دیسک',
-      'تولید خودکار کدهای امن'
+      'نگهداری حداقل یک نسخه پشتیبان تغییرناپذیر (Immutable) یا کاملاً ایزوله (Air-Gapped) با تست دوره‌ای بازیابی',
+      'افزایش تعداد نسخه‌های پشتیبان روی همان سرور ذخیره‌سازی متصل به Active Directory',
+      'فشرده‌سازی فایل‌های پشتیبان با رمز عبور بدون جداسازی شبکه و دسترسی‌های مدیریتی',
+      'تکیه صرف بر همگام‌سازی لحظه‌ای دیسک‌ها (RAID-1) روی سرور اصلی'
     ]),
-    correct_answer: 'کنترل ترافیک ورودی و خروجی بر اساس قوانین امنیتی مشخص',
+    correct_answer: 'نگهداری حداقل یک نسخه پشتیبان تغییرناپذیر (Immutable) یا کاملاً ایزوله (Air-Gapped) با تست دوره‌ای بازیابی',
     points: 10,
     time_limit: 30,
     order_index: 3
   },
   {
-    text: 'رمزنگاری سرتاسری (End-to-End Encryption) چه مزیتی دارد؟',
+    text: 'مهاجمی که پس از نفوذ به یک سیستم کاربری عادی، برای رسیدن به سطح Domain Admin از اعتبارنامه‌های کش‌شده و ابزارهای کشف شبکه استفاده می‌کند، در کدام مرحله قرار دارد؟',
     type: 'multiple_choice',
     options: JSON.stringify([
-      'داده‌ها فقط توسط فرستنده و گیرنده نهایی قابل رمزگشایی هستند و ارائه‌دهنده سرویس نیز نمی‌تواند آن‌ها را بخواند',
-      'باعث حذف کامل ویروس‌ها از سیستم می‌شود',
-      'سرعت دانلود فایل‌ها را دو برابر می‌کند',
-      'نیاز به کلمه عبور را کاملاً از بین می‌برد'
+      'حرکت جانبی و ارتقای سطح دسترسی (Lateral Movement & Privilege Escalation)',
+      'شناسایی اولیه و جمع‌آوری اطلاعات عمومی (Passive Reconnaissance)',
+      'حمله انکار سرویس توزیع‌شده (DDoS)',
+      'تغییر ظاهر وب‌سایت (Defacement)'
     ]),
-    correct_answer: 'داده‌ها فقط توسط فرستنده و گیرنده نهایی قابل رمزگشایی هستند و ارائه‌دهنده سرویس نیز نمی‌تواند آن‌ها را بخواند',
+    correct_answer: 'حرکت جانبی و ارتقای سطح دسترسی (Lateral Movement & Privilege Escalation)',
     points: 10,
     time_limit: 30,
     order_index: 4
   },
   {
-    text: 'حمله باج‌افزار (Ransomware) معمولاً چگونه عمل می‌کند؟',
+    text: 'در امنیت ایمیل سازمانی، ترکیب کدام استانداردها از جعل هویت دامنه فرستنده (Email Spoofing) در حملات فیشینگ جلوگیری می‌کند؟',
     type: 'multiple_choice',
     options: JSON.stringify([
-      'فایل‌های سیستم را رمزگذاری کرده و برای بازگشایی آن‌ها درخواست باج مالی می‌کند',
-      'سرور را با درخواست‌های زیاد از کار می‌اندازد (DDoS)',
-      'اطلاعات کارت بانکی را از کیبورد می‌دزدد',
-      'صفحه نمایش را خاموش می‌کند'
+      'SPF، DKIM و DMARC',
+      'SNMP، SMTP و POP3',
+      'ARP، DHCP و NAT',
+      'TLS 1.0، Telnet و FTP'
     ]),
-    correct_answer: 'فایل‌های سیستم را رمزگذاری کرده و برای بازگشایی آن‌ها درخواست باج مالی می‌کند',
+    correct_answer: 'SPF، DKIM و DMARC',
     points: 10,
     time_limit: 30,
     order_index: 5
   },
   {
-    text: 'اگر یک فلش مموری ناشناس در محیط اداری پیدا کردید، امن‌ترین اقدام چیست؟',
+    text: 'در مثلث امنیت اطلاعات (CIA Triad)، اگر مهاجم بدون خواندن داده‌های محرمانه یا قطع سرویس، مبلغ تراکنش‌ها را در پایگاه داده تغییر دهد، کدام اصل مستقیماً نقض شده است؟',
     type: 'multiple_choice',
     options: JSON.stringify([
-      'اتصال مستقیم آن به کامپیوتر شخصی برای یافتن صاحبش',
-      'تحویل دادن آن به واحد حراست یا فناوری اطلاعات بدون اتصال به سیستم',
-      'باز کردن فایل‌ها روی یک کامپیوتر بدون اینترنت',
-      'بررسی محتویات آن فقط با آنتی‌ویروس قدیمی'
+      'یکپارچگی (Integrity)',
+      'محرمانگی (Confidentiality)',
+      'دسترس‌پذیری (Availability)',
+      'تکرارپذیری (Redundancy)'
     ]),
-    correct_answer: 'تحویل دادن آن به واحد حراست یا فناوری اطلاعات بدون اتصال به سیستم',
+    correct_answer: 'یکپارچگی (Integrity)',
     points: 10,
     time_limit: 30,
     order_index: 6
   },
   {
-    text: 'استفاده از یک رمز عبور واحد و مشابه برای تمام سامانه‌های کاری و شخصی کار درستی است.',
-    type: 'true_false',
-    options: JSON.stringify(['صحیح', 'غلط']),
-    correct_answer: 'غلط',
+    text: 'منظور از آسیب‌پذیری «روز صفر» (Zero-Day) چیست؟',
+    type: 'multiple_choice',
+    options: JSON.stringify([
+      'آسیب‌پذیری‌ای که پیش از انتشار اصلاحیه رسمی (Patch) توسط سازنده، کشف یا مورد سوءاستفاده قرار می‌گیرد',
+      'آسیب‌پذیری‌ای که تنها در روز اول راه‌اندازی یک سرور جدید در شبکه ظاهر می‌شود',
+      'حمله‌ای که دقیقاً در ساعت ۰۰:۰۰ بامداد به‌صورت خودکار روی سیستم‌ها اجرا می‌شود',
+      'حفره امنیتی‌ای که امتیاز CVSS آن صفر است و هیچ ریسکی برای سازمان ندارد'
+    ]),
+    correct_answer: 'آسیب‌پذیری‌ای که پیش از انتشار اصلاحیه رسمی (Patch) توسط سازنده، کشف یا مورد سوءاستفاده قرار می‌گیرد',
     points: 10,
     time_limit: 30,
     order_index: 7
   },
   {
-    text: 'در قاعده طلایی پشتیبان‌گیری «3-2-1»، عدد ۱ به چه معناست؟',
+    text: 'کدام روش احراز هویت چندمرحله‌ای (MFA) بیشترین مقاومت را در برابر فیشینگ معکوس (AiTM) و خستگی اعلان (MFA Fatigue) دارد؟',
     type: 'multiple_choice',
     options: JSON.stringify([
-      'حداقل یک نسخه پشتیبان باید خارج از محل اصلی (Off-site یا آفلاین) نگهداری شود',
-      'فقط یک فایل مهم از هر سیستم بکاپ گرفته شود',
-      'در هر سال فقط یک بار بکاپ گرفته شود',
-      'فقط یک نفر اجازه دیدن نام سرور را داشته باشد'
+      'کلید امنیتی سخت‌افزاری یا Passkey مبتنی بر استاندارد FIDO2 / WebAuthn',
+      'ارسال رمز یک‌بار مصرف (OTP) از طریق پیامک',
+      'ارسال اعلان تأیید ساده (Approve / Deny Push) روی موبایل',
+      'استفاده از سوالات امنیتی ثابت مانند نام شهر محل تولد'
     ]),
-    correct_answer: 'حداقل یک نسخه پشتیبان باید خارج از محل اصلی (Off-site یا آفلاین) نگهداری شود',
+    correct_answer: 'کلید امنیتی سخت‌افزاری یا Passkey مبتنی بر استاندارد FIDO2 / WebAuthn',
     points: 10,
     time_limit: 30,
     order_index: 8
   },
   {
-    text: 'مهم‌ترین دلیل به‌روزرسانی منظم سیستم‌عامل و نرم‌افزارها چیست؟',
+    text: 'در مرکز عملیات امنیت (SOC)، نقش اصلی سامانه SIEM چیست؟',
     type: 'multiple_choice',
     options: JSON.stringify([
-      'بستن آسیب‌پذیری‌های امنیتی شناخته‌شده که مهاجمان می‌توانند از آن‌ها سوءاستفاده کنند',
-      'تغییر رنگ پس‌زمینه دسکتاپ',
-      'حذف نیاز به رمز عبور ویندوز',
-      'افزایش حجم حافظه رم سیستم'
+      'تجمیع، همبستگی (Correlation) و تحلیل رویدادها و لاگ‌های امنیتی برای شناسایی تهدیدات و تولید هشدار',
+      'جایگزینی کامل فایروال و قطع فیزیکی کابل شبکه هنگام بروز خطا',
+      'مدیریت مجوز نرم‌افزارهای اداری و کنترل حضور و غیاب کارکنان',
+      'افزایش پهنای باند اینترنت سازمان و کش کردن صفحات وب'
     ]),
-    correct_answer: 'بستن آسیب‌پذیری‌های امنیتی شناخته‌شده که مهاجمان می‌توانند از آن‌ها سوءاستفاده کنند',
+    correct_answer: 'تجمیع، همبستگی (Correlation) و تحلیل رویدادها و لاگ‌های امنیتی برای شناسایی تهدیدات و تولید هشدار',
     points: 10,
     time_limit: 30,
     order_index: 9
   },
   {
-    text: 'اصل «حداقل دسترسی» (Least Privilege) در سازمان‌ها به چه معناست؟',
+    text: 'امن‌ترین و استانداردترین روش در سمت برنامه برای جلوگیری از حمله تزریق SQL (SQL Injection) چیست؟',
     type: 'multiple_choice',
     options: JSON.stringify([
-      'هر کاربر تنها به همان داده‌ها و امکاناتی دسترسی داشته باشد که برای انجام وظایف شغلی‌اش ضروری است',
-      'همه کارکنان به صورت پیش‌فرض مدیر کل سیستم باشند',
-      'هیچ کاربری اجازه دسترسی به اینترنت نداشته باشد',
-      'رمزهای عبور هرگز نیاز به تغییر نداشته باشند'
+      'استفاده از کوئری‌های پارامتری (Parameterized Queries / Prepared Statements)',
+      'پنهان کردن پیام‌های خطای دیتابیس بدون اصلاح نحوه ساخت کوئری',
+      'تغییر نام جدول‌های پایگاه داده به نام‌های تصادفی و طولانی',
+      'اضافه کردن بررسی‌های جاوااسکریپت صرفاً در مرورگر کاربر (Client-Side)'
     ]),
-    correct_answer: 'هر کاربر تنها به همان داده‌ها و امکاناتی دسترسی داشته باشد که برای انجام وظایف شغلی‌اش ضروری است',
+    correct_answer: 'استفاده از کوئری‌های پارامتری (Parameterized Queries / Prepared Statements)',
     points: 10,
     time_limit: 30,
     order_index: 10
   }
 ];
 
-if (store.questions.length === 0) {
+function seedDefaultCyberQuestions(reset = false) {
+  if (reset) {
+    store.questions = [];
+    seq.questions = 1;
+  }
   for (const q of DEFAULT_CYBER_QUESTIONS) {
     store.questions.push({
       id: seq.questions++,
@@ -1371,27 +1385,18 @@ if (store.questions.length === 0) {
       active: 1
     });
   }
-} else if (
-  store.questions.length === 5 &&
-  store.questions.some((q) => q.text.includes('مهندسی اجتماعی'))
-) {
-  const existingTexts = new Set(store.questions.map((q) => q.text.trim()));
-  for (const q of DEFAULT_CYBER_QUESTIONS.slice(5)) {
-    if (!existingTexts.has(q.text.trim())) {
-      store.questions.push({
-        id: seq.questions++,
-        text: q.text,
-        type: q.type,
-        options: q.options,
-        correct_answer: q.correct_answer,
-        points: q.points,
-        time_limit: q.time_limit,
-        order_index: q.order_index,
-        active: 1
-      });
-    }
-  }
   persistStore();
+}
+
+const isLegacyElementaryDefaults =
+  store.questions.length === 10 &&
+  store.questions.some((q) => q.options.includes('افزایش سرعت اینترنت')) &&
+  store.questions.some((q) => q.options.includes('تغییر رنگ پس‌زمینه دسکتاپ'));
+
+if (store.questions.length === 0) {
+  seedDefaultCyberQuestions(false);
+} else if (isLegacyElementaryDefaults) {
+  seedDefaultCyberQuestions(true);
 }
 
 // Seed default 15-slide keynote presentation if none stored yet
@@ -2725,13 +2730,83 @@ app.post('/api/admin/questions', requireAdmin, (req, res) => {
     correct_answer,
     points: asClampedInt(req.body?.points, 1, 1000) ?? 10,
     time_limit: asClampedInt(req.body?.time_limit, 5, 600) ?? 30,
-    order_index: asClampedInt(req.body?.order_index, 0, 10000) ?? 0,
-    active: 1
+    order_index: asClampedInt(req.body?.order_index, 0, 10000) ?? (store.questions.length + 1),
+    active: req.body?.active !== undefined ? (asFlag(req.body.active) === 1 ? 1 : 0) : 1
   };
   store.questions.push(newQuestion);
   persistStore();
 
   res.json({ success: true, id: newQuestion.id });
+});
+
+// Bulk activate / deactivate questions for the competition (question bank selection)
+app.post('/api/admin/questions/bulk-active', requireAdmin, (req: AuthenticatedRequest, res) => {
+  const ids = parseIdList(req.body?.ids);
+  const activeFlag = asFlag(req.body?.active);
+  if (!ids || ids.length === 0 || activeFlag === null) {
+    return res.status(400).json({ error: 'لیست سوالات یا وضعیت فعال‌سازی نامعتبر است.' });
+  }
+  const idSet = new Set(ids);
+  let updated = 0;
+  for (const q of store.questions) {
+    if (idSet.has(q.id)) {
+      q.active = activeFlag;
+      updated++;
+    }
+  }
+  addAuditLog(
+    'BULK_TOGGLE_QUESTIONS',
+    `${activeFlag === 1 ? 'فعال‌سازی' : 'انتقال به بانک'} ${updated} سوال توسط ${req.admin!.username}`
+  );
+  res.json({
+    success: true,
+    updated,
+    active_count: store.questions.filter((q) => q.active === 1).length,
+    total_count: store.questions.length
+  });
+});
+
+// Randomly pick N questions from the bank to be active for the competition
+app.post('/api/admin/questions/select-random', requireAdmin, (req: AuthenticatedRequest, res) => {
+  const total = store.questions.length;
+  if (total === 0) {
+    return res.status(400).json({ error: 'هیچ سوالی در بانک سوالات موجود نیست.' });
+  }
+  const count = Math.min(total, Math.max(1, parseInt(String(req.body?.count || '10'), 10) || 10));
+  const pool = [...store.questions];
+  // Fisher-Yates shuffle
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  const chosenIds = new Set(pool.slice(0, count).map((q) => q.id));
+  for (const q of store.questions) {
+    q.active = chosenIds.has(q.id) ? 1 : 0;
+  }
+  addAuditLog(
+    'SELECT_RANDOM_QUESTIONS',
+    `انتخاب تصادفی ${count} سوال فعال از مجموع ${total} سوال بانک توسط ${req.admin!.username}`
+  );
+  res.json({
+    success: true,
+    active_count: chosenIds.size,
+    total_count: total
+  });
+});
+
+// Reset questions bank to the 10 curated conference-grade cybersecurity questions
+app.post('/api/admin/questions/reset-default', requireAdmin, (req: AuthenticatedRequest, res) => {
+  seedDefaultCyberQuestions(true);
+  store.competition_answers = [];
+  addAuditLog(
+    'RESET_DEFAULT_QUESTIONS',
+    `بارگذاری ۱۰ سوال استاندارد همایش امنیت سایبری توسط ${req.admin!.username}`
+  );
+  res.json({
+    success: true,
+    total_count: store.questions.length,
+    active_count: store.questions.filter((q) => q.active === 1).length
+  });
 });
 
 app.put('/api/admin/questions/:id', requireAdmin, (req, res) => {
