@@ -158,8 +158,10 @@ function asFlag(val: unknown): number | null {
 }
 
 function maskMobile(mobile: string): string {
-  if (typeof mobile !== 'string' || mobile.length < 7) return '****';
-  return `${mobile.slice(0, 4)}****${mobile.slice(-3)}`;
+  const safe = String(mobile || '').trim();
+  if (safe.length < 8) return '***';
+  // Hide exactly the 3 middle digits for 11-digit Iranian mobiles: 0912***6789
+  return `${safe.slice(0, 4)}***${safe.slice(-4)}`;
 }
 
 function getPublicSettings(): EventSettings {
@@ -224,7 +226,7 @@ interface EventSettings {
   allow_repeat_winners: number;
   allow_winners_to_answer: number;
   current_question_index: number;
-  current_question_phase: 'waiting' | 'answering' | 'review' | 'drawn' | 'finished';
+  current_question_phase: 'waiting' | 'ready' | 'answering' | 'review' | 'drawing' | 'drawn' | 'finished';
   current_question_started_at: string | null;
   current_question_ends_at: string | null;
   current_question_winner: any | null;
@@ -926,77 +928,142 @@ if (ENV_ADMIN_PASSWORD.length === 0 && store.admin_users.length === 0) {
   persistStore();
 }
 
-// Seed default questions
-if (store.questions.length === 0) {
-  const defaultQuestions = [
-    {
-      text: 'کدام‌یک از روش‌های زیر نمونه بارز مهندسی اجتماعی (Social Engineering) محسوب می‌شود؟',
-      type: 'multiple_choice',
-      options: JSON.stringify([
-        'ارسال ایمیل جعلی با ظاهر سازمان معتبر برای سرقت رمز عبور (فیشینگ)',
-        'نفوذ به پورت‌های باز سرور با اسکنر آسیب‌پذیری',
-        'استفاده از آنتی‌ویروس آپدیت‌نشده',
-        'تنظیم نادرست فایروال'
-      ]),
-      correct_answer: 'ارسال ایمیل جعلی با ظاهر سازمان معتبر برای سرقت رمز عبور (فیشینگ)',
-      points: 10,
-      time_limit: 45,
-      order_index: 1
-    },
-    {
-      text: 'استفاده از احراز هویت چندمرحله‌ای (MFA) چقدر در جلوگیری از نفوذهای غیرمجاز موثر است؟',
-      type: 'true_false',
-      options: JSON.stringify(['صحیح', 'غلط']),
-      correct_answer: 'صحیح',
-      points: 10,
-      time_limit: 30,
-      order_index: 2
-    },
-    {
-      text: 'وظیفه اصلی یک سامانه دیواره آتش (Firewall) در شبکه چیست؟',
-      type: 'multiple_choice',
-      options: JSON.stringify([
-        'افزایش سرعت اینترنت',
-        'کنترل ترافیک ورودی و خروجی بر اساس قوانین امنیتی مشخص',
-        'رمزنگاری تمام فایل‌های هارد دیسک',
-        'تولید خودکار کدهای امن'
-      ]),
-      correct_answer: 'کنترل ترافیک ورودی و خروجی بر اساس قوانین امنیتی مشخص',
-      points: 10,
-      time_limit: 40,
-      order_index: 3
-    },
-    {
-      text: 'رمزنگاری سرتاسری (End-to-End Encryption) چه مزیتی دارد؟',
-      type: 'multiple_choice',
-      options: JSON.stringify([
-        'داده‌ها فقط توسط فرستنده و گیرنده نهایی قابل رمزگشایی هستند و ارائه‌دهنده سرویس نیز نمی‌تواند آن‌ها را بخواند',
-        'باعث حذف کامل ویروس‌ها از سیستم می‌شود',
-        'سرعت دانلود فایل‌ها را دو برابر می‌کند',
-        'نیاز به کلمه عبور را کاملاً از بین می‌برد'
-      ]),
-      correct_answer: 'داده‌ها فقط توسط فرستنده و گیرنده نهایی قابل رمزگشایی هستند و ارائه‌دهنده سرویس نیز نمی‌تواند آن‌ها را بخواند',
-      points: 10,
-      time_limit: 45,
-      order_index: 4
-    },
-    {
-      text: 'حمله باج‌افزار (Ransomware) معمولاً چگونه عمل می‌کند؟',
-      type: 'multiple_choice',
-      options: JSON.stringify([
-        'فایل‌های سیستم را رمزگذاری کرده و برای بازگشایی آن‌ها درخواست باج مالی می‌کند',
-        'سرور را با درخواست‌های زیاد از کار می‌اندازد (DDoS)',
-        'اطلاعات کارت بانکی را از کیبورد می‌دزدد',
-        'صفحه نمایش را خاموش می‌کند'
-      ]),
-      correct_answer: 'فایل‌های سیستم را رمزگذاری کرده و برای بازگشایی آن‌ها درخواست باج مالی می‌کند',
-      points: 10,
-      time_limit: 40,
-      order_index: 5
-    }
-  ];
+// Seed default 10 cybersecurity questions (and safely upgrade existing 5-question default stores)
+const DEFAULT_CYBER_QUESTIONS = [
+  {
+    text: 'کدام‌یک از روش‌های زیر نمونه بارز مهندسی اجتماعی (Social Engineering) محسوب می‌شود؟',
+    type: 'multiple_choice',
+    options: JSON.stringify([
+      'ارسال ایمیل جعلی با ظاهر سازمان معتبر برای سرقت رمز عبور (فیشینگ)',
+      'نفوذ به پورت‌های باز سرور با اسکنر آسیب‌پذیری',
+      'استفاده از آنتی‌ویروس آپدیت‌نشده',
+      'تنظیم نادرست فایروال'
+    ]),
+    correct_answer: 'ارسال ایمیل جعلی با ظاهر سازمان معتبر برای سرقت رمز عبور (فیشینگ)',
+    points: 10,
+    time_limit: 30,
+    order_index: 1
+  },
+  {
+    text: 'استفاده از احراز هویت چندمرحله‌ای (MFA) چقدر در جلوگیری از نفوذهای غیرمجاز موثر است؟',
+    type: 'true_false',
+    options: JSON.stringify(['صحیح', 'غلط']),
+    correct_answer: 'صحیح',
+    points: 10,
+    time_limit: 30,
+    order_index: 2
+  },
+  {
+    text: 'وظیفه اصلی یک سامانه دیواره آتش (Firewall) در شبکه چیست؟',
+    type: 'multiple_choice',
+    options: JSON.stringify([
+      'افزایش سرعت اینترنت',
+      'کنترل ترافیک ورودی و خروجی بر اساس قوانین امنیتی مشخص',
+      'رمزنگاری تمام فایل‌های هارد دیسک',
+      'تولید خودکار کدهای امن'
+    ]),
+    correct_answer: 'کنترل ترافیک ورودی و خروجی بر اساس قوانین امنیتی مشخص',
+    points: 10,
+    time_limit: 30,
+    order_index: 3
+  },
+  {
+    text: 'رمزنگاری سرتاسری (End-to-End Encryption) چه مزیتی دارد؟',
+    type: 'multiple_choice',
+    options: JSON.stringify([
+      'داده‌ها فقط توسط فرستنده و گیرنده نهایی قابل رمزگشایی هستند و ارائه‌دهنده سرویس نیز نمی‌تواند آن‌ها را بخواند',
+      'باعث حذف کامل ویروس‌ها از سیستم می‌شود',
+      'سرعت دانلود فایل‌ها را دو برابر می‌کند',
+      'نیاز به کلمه عبور را کاملاً از بین می‌برد'
+    ]),
+    correct_answer: 'داده‌ها فقط توسط فرستنده و گیرنده نهایی قابل رمزگشایی هستند و ارائه‌دهنده سرویس نیز نمی‌تواند آن‌ها را بخواند',
+    points: 10,
+    time_limit: 30,
+    order_index: 4
+  },
+  {
+    text: 'حمله باج‌افزار (Ransomware) معمولاً چگونه عمل می‌کند؟',
+    type: 'multiple_choice',
+    options: JSON.stringify([
+      'فایل‌های سیستم را رمزگذاری کرده و برای بازگشایی آن‌ها درخواست باج مالی می‌کند',
+      'سرور را با درخواست‌های زیاد از کار می‌اندازد (DDoS)',
+      'اطلاعات کارت بانکی را از کیبورد می‌دزدد',
+      'صفحه نمایش را خاموش می‌کند'
+    ]),
+    correct_answer: 'فایل‌های سیستم را رمزگذاری کرده و برای بازگشایی آن‌ها درخواست باج مالی می‌کند',
+    points: 10,
+    time_limit: 30,
+    order_index: 5
+  },
+  {
+    text: 'اگر یک فلش مموری ناشناس در محیط اداری پیدا کردید، امن‌ترین اقدام چیست؟',
+    type: 'multiple_choice',
+    options: JSON.stringify([
+      'اتصال مستقیم آن به کامپیوتر شخصی برای یافتن صاحبش',
+      'تحویل دادن آن به واحد حراست یا فناوری اطلاعات بدون اتصال به سیستم',
+      'باز کردن فایل‌ها روی یک کامپیوتر بدون اینترنت',
+      'بررسی محتویات آن فقط با آنتی‌ویروس قدیمی'
+    ]),
+    correct_answer: 'تحویل دادن آن به واحد حراست یا فناوری اطلاعات بدون اتصال به سیستم',
+    points: 10,
+    time_limit: 30,
+    order_index: 6
+  },
+  {
+    text: 'استفاده از یک رمز عبور واحد و مشابه برای تمام سامانه‌های کاری و شخصی کار درستی است.',
+    type: 'true_false',
+    options: JSON.stringify(['صحیح', 'غلط']),
+    correct_answer: 'غلط',
+    points: 10,
+    time_limit: 30,
+    order_index: 7
+  },
+  {
+    text: 'در قاعده طلایی پشتیبان‌گیری «3-2-1»، عدد ۱ به چه معناست؟',
+    type: 'multiple_choice',
+    options: JSON.stringify([
+      'حداقل یک نسخه پشتیبان باید خارج از محل اصلی (Off-site یا آفلاین) نگهداری شود',
+      'فقط یک فایل مهم از هر سیستم بکاپ گرفته شود',
+      'در هر سال فقط یک بار بکاپ گرفته شود',
+      'فقط یک نفر اجازه دیدن نام سرور را داشته باشد'
+    ]),
+    correct_answer: 'حداقل یک نسخه پشتیبان باید خارج از محل اصلی (Off-site یا آفلاین) نگهداری شود',
+    points: 10,
+    time_limit: 30,
+    order_index: 8
+  },
+  {
+    text: 'مهم‌ترین دلیل به‌روزرسانی منظم سیستم‌عامل و نرم‌افزارها چیست؟',
+    type: 'multiple_choice',
+    options: JSON.stringify([
+      'بستن آسیب‌پذیری‌های امنیتی شناخته‌شده که مهاجمان می‌توانند از آن‌ها سوءاستفاده کنند',
+      'تغییر رنگ پس‌زمینه دسکتاپ',
+      'حذف نیاز به رمز عبور ویندوز',
+      'افزایش حجم حافظه رم سیستم'
+    ]),
+    correct_answer: 'بستن آسیب‌پذیری‌های امنیتی شناخته‌شده که مهاجمان می‌توانند از آن‌ها سوءاستفاده کنند',
+    points: 10,
+    time_limit: 30,
+    order_index: 9
+  },
+  {
+    text: 'اصل «حداقل دسترسی» (Least Privilege) در سازمان‌ها به چه معناست؟',
+    type: 'multiple_choice',
+    options: JSON.stringify([
+      'هر کاربر تنها به همان داده‌ها و امکاناتی دسترسی داشته باشد که برای انجام وظایف شغلی‌اش ضروری است',
+      'همه کارکنان به صورت پیش‌فرض مدیر کل سیستم باشند',
+      'هیچ کاربری اجازه دسترسی به اینترنت نداشته باشد',
+      'رمزهای عبور هرگز نیاز به تغییر نداشته باشند'
+    ]),
+    correct_answer: 'هر کاربر تنها به همان داده‌ها و امکاناتی دسترسی داشته باشد که برای انجام وظایف شغلی‌اش ضروری است',
+    points: 10,
+    time_limit: 30,
+    order_index: 10
+  }
+];
 
-  for (const q of defaultQuestions) {
+if (store.questions.length === 0) {
+  for (const q of DEFAULT_CYBER_QUESTIONS) {
     store.questions.push({
       id: seq.questions++,
       text: q.text,
@@ -1009,6 +1076,27 @@ if (store.questions.length === 0) {
       active: 1
     });
   }
+} else if (
+  store.questions.length === 5 &&
+  store.questions.some((q) => q.text.includes('مهندسی اجتماعی'))
+) {
+  const existingTexts = new Set(store.questions.map((q) => q.text.trim()));
+  for (const q of DEFAULT_CYBER_QUESTIONS.slice(5)) {
+    if (!existingTexts.has(q.text.trim())) {
+      store.questions.push({
+        id: seq.questions++,
+        text: q.text,
+        type: q.type,
+        options: q.options,
+        correct_answer: q.correct_answer,
+        points: q.points,
+        time_limit: q.time_limit,
+        order_index: q.order_index,
+        active: 1
+      });
+    }
+  }
+  persistStore();
 }
 
 // Seed default 15-slide keynote presentation if none stored yet
@@ -1176,6 +1264,8 @@ app.use((err: any, _req: Request, res: Response, next: NextFunction) => {
 // Server-authoritative competition runtime helpers & timers
 let quizTimerHandle: NodeJS.Timeout | null = null;
 let questionTimerHandle: NodeJS.Timeout | null = null;
+let drawRollTimerHandle: NodeJS.Timeout | null = null;
+let activeDrawRoll: { ends_at: string; duration_ms: number; target_mobile: string } | null = null;
 // Map session_id -> Set of connected socket IDs in competition
 const connectedParticipants = new Map<number, Set<string>>();
 const socketToSession = new Map<string, number>();
@@ -1189,6 +1279,11 @@ function clearCompetitionTimers() {
     clearTimeout(questionTimerHandle);
     questionTimerHandle = null;
   }
+  if (drawRollTimerHandle) {
+    clearTimeout(drawRollTimerHandle);
+    drawRollTimerHandle = null;
+  }
+  activeDrawRoll = null;
 }
 
 function getActiveQuestions(): Question[] {
@@ -1232,21 +1327,50 @@ function getCurrentQuestionStats(questionId: number) {
   const answers = store.competition_answers.filter((a) => a.question_id === questionId);
   const totalAnswered = answers.length;
   const correctAnswers = answers.filter((a) => a.is_correct === 1);
+  const wrongCount = totalAnswered - correctAnswers.length;
   const allowRepeat = store.settings.allow_repeat_winners === 1;
+  const allowWinnersAnswer = store.settings.allow_winners_to_answer === 1;
   const eligibleCorrect = correctAnswers.filter((a) => {
     const s = store.competition_sessions.find((sess) => sess.id === a.session_id);
     if (!s) return false;
     return allowRepeat || !hasRegistrantWon(s.registrant_id);
   });
+
+  const eligibleConnectedSids = [...connectedParticipants.keys()].filter((sid) => {
+    if (allowWinnersAnswer) return true;
+    const sess = store.competition_sessions.find((s) => s.id === sid);
+    return sess ? !hasRegistrantWon(sess.registrant_id) : false;
+  });
+  const allOnlineAnswered =
+    eligibleConnectedSids.length >= 1 &&
+    eligibleConnectedSids.every((sid) => answers.some((a) => a.session_id === sid));
+
   return {
     total_answered: totalAnswered,
     correct_count: correctAnswers.length,
+    wrong_count: wrongCount,
     eligible_count: eligibleCorrect.length,
-    connected_count: connectedParticipants.size
+    connected_count: connectedParticipants.size,
+    eligible_connected_count: eligibleConnectedSids.length,
+    all_online_answered: allOnlineAnswered
   };
 }
 
-function buildLiveQuestionPayload(includeAnswer: boolean) {
+function emitOnlineCount() {
+  io.emit('online_count_updated', {
+    online_count: connectedParticipants.size
+  });
+  const activeQuestions = getActiveQuestions();
+  const curQ = activeQuestions[store.settings.current_question_index];
+  if (store.settings.competition_mode === 'live_question_draw' && curQ) {
+    io.emit('live_question_stats', {
+      question_id: curQ.id,
+      stats: getCurrentQuestionStats(curQ.id)
+    });
+  }
+}
+
+function buildLiveQuestionPayload(includeAnswer: boolean, revealFullMobile = false) {
   const activeQuestions = getActiveQuestions();
   const idx = store.settings.current_question_index;
   if (store.settings.competition_mode !== 'live_question_draw' || idx < 0 || idx >= activeQuestions.length) {
@@ -1254,31 +1378,51 @@ function buildLiveQuestionPayload(includeAnswer: boolean) {
   }
   const q = activeQuestions[idx];
   const stats = getCurrentQuestionStats(q.id);
-  const winnerPublic = store.settings.current_question_winner
-    ? {
-        ...store.settings.current_question_winner,
-        mobile: maskMobile(String(store.settings.current_question_winner.mobile || ''))
-      }
-    : null;
+  const phase = store.settings.current_question_phase;
+
+  // Never expose winner identity/PII before the rolling wheel finishes
+  const winnerPayload =
+    phase !== 'drawing' && store.settings.current_question_winner
+      ? {
+          ...store.settings.current_question_winner,
+          mobile: revealFullMobile
+            ? String(store.settings.current_question_winner.mobile || '')
+            : maskMobile(String(store.settings.current_question_winner.mobile || ''))
+        }
+      : null;
+
+  // Always mask the 3 middle digits on the rolling wheel (even for presenter screen projection safety)
+  const drawRollPayload =
+    phase === 'drawing' && activeDrawRoll
+      ? {
+          ends_at: activeDrawRoll.ends_at,
+          duration_ms: activeDrawRoll.duration_ms,
+          target_mobile: maskMobile(activeDrawRoll.target_mobile)
+        }
+      : null;
+
+  // In 'ready' waiting phase, NEVER leak upcoming question text/options to non-admin callers
+  const hideQuestionContent = phase === 'ready' && !revealFullMobile;
 
   return {
     index: idx,
     total_questions: activeQuestions.length,
-    phase: store.settings.current_question_phase,
+    phase,
     started_at: store.settings.current_question_started_at,
     ends_at: store.settings.current_question_ends_at,
     question: {
       id: q.id,
-      text: q.text,
+      text: hideQuestionContent ? '' : q.text,
       type: q.type,
-      options: safeParseOptions(q.options),
+      options: hideQuestionContent ? [] : safeParseOptions(q.options),
       points: q.points,
       time_limit: Number(q.time_limit || store.settings.question_time_limit || 30),
       order_index: q.order_index,
-      ...(includeAnswer ? { correct_answer: q.correct_answer } : {})
+      ...(includeAnswer && !hideQuestionContent ? { correct_answer: q.correct_answer } : {})
     },
     stats,
-    winner: winnerPublic
+    winner: winnerPayload,
+    draw_roll: drawRollPayload
   };
 }
 
@@ -1307,6 +1451,67 @@ function finishCompetitionNow(reason: string) {
   io.emit('settings_updated', getPublicSettings());
 }
 
+function closeCurrentQuestionNow(triggeredBy: string) {
+  if (questionTimerHandle) {
+    clearTimeout(questionTimerHandle);
+    questionTimerHandle = null;
+  }
+
+  const activeQuestions = getActiveQuestions();
+  const idx = store.settings.current_question_index;
+  if (store.settings.competition_mode !== 'live_question_draw' || idx < 0 || idx >= activeQuestions.length) {
+    return { closed: false, error: 'سوال فعالی وجود ندارد.' };
+  }
+  if (store.settings.current_question_phase !== 'answering') {
+    return { closed: false, alreadyClosed: true };
+  }
+
+  store.settings.current_question_phase = 'review';
+  store.settings.current_question_ends_at = new Date().toISOString();
+  store.settings.current_question_winner = null;
+  persistStore();
+
+  addAuditLog('CLOSE_LIVE_QUESTION', `پایان زمان سوال ${idx + 1} (${triggeredBy}) — آماده قرعه‌کشی`);
+  const payload = buildLiveQuestionPayload(true, false);
+  io.emit('live_question_state', { ...payload, server_now: new Date().toISOString() });
+  io.emit('settings_updated', getPublicSettings());
+
+  return { closed: true, live_question: buildLiveQuestionPayload(true, true) };
+}
+
+function finalizeCurrentDrawRoll(triggeredBy: string) {
+  if (drawRollTimerHandle) {
+    clearTimeout(drawRollTimerHandle);
+    drawRollTimerHandle = null;
+  }
+  activeDrawRoll = null;
+
+  const idx = store.settings.current_question_index;
+  const winnerCard = store.settings.current_question_winner;
+  store.settings.current_question_phase = 'drawn';
+  persistStore();
+
+  if (winnerCard) {
+    addAuditLog(
+      'DRAW_QUESTION_WINNER',
+      `برنده سوال ${idx + 1}: ${winnerCard.first_name} ${winnerCard.last_name} (${triggeredBy})`
+    );
+  }
+
+  const livePayload = buildLiveQuestionPayload(true, false);
+  io.emit('live_question_state', { ...livePayload, server_now: new Date().toISOString() });
+  if (winnerCard) {
+    io.emit('winner_selected', {
+      winner: {
+        ...winnerCard,
+        mobile: maskMobile(String(winnerCard.mobile || ''))
+      },
+      question_index: idx
+    });
+  }
+  io.emit('settings_updated', getPublicSettings());
+}
+
 function drawCurrentQuestionNow(triggeredBy: string) {
   if (questionTimerHandle) {
     clearTimeout(questionTimerHandle);
@@ -1318,8 +1523,17 @@ function drawCurrentQuestionNow(triggeredBy: string) {
   if (store.settings.competition_mode !== 'live_question_draw' || idx < 0 || idx >= activeQuestions.length) {
     return { winner: null, alreadyDrawn: false, error: 'سوال فعالی وجود ندارد.' };
   }
-  if (store.settings.current_question_phase !== 'answering') {
+  if (store.settings.current_question_phase === 'drawing') {
+    return { winner: null, alreadyDrawing: true, draw_roll: activeDrawRoll };
+  }
+  if (store.settings.current_question_phase === 'drawn') {
     return { winner: store.settings.current_question_winner, alreadyDrawn: true };
+  }
+  if (
+    store.settings.current_question_phase !== 'answering' &&
+    store.settings.current_question_phase !== 'review'
+  ) {
+    return { winner: null, error: 'در این مرحله امکان شروع قرعه‌کشی وجود ندارد.' };
   }
 
   const q = activeQuestions[idx];
@@ -1340,16 +1554,19 @@ function drawCurrentQuestionNow(triggeredBy: string) {
     })
     .filter((item): item is NonNullable<typeof item> => item !== null);
 
-  store.settings.current_question_ends_at = new Date().toISOString();
+  if (store.settings.current_question_phase === 'answering') {
+    store.settings.current_question_ends_at = new Date().toISOString();
+  }
 
   if (eligibleAnswers.length === 0) {
     store.settings.current_question_phase = 'review';
     store.settings.current_question_winner = null;
-    addAuditLog('QUESTION_REVIEW_NO_WINNER', `سوال ${idx + 1} پایان یافت بدون برنده واجد شرایط (${triggeredBy})`);
-    const payload = buildLiveQuestionPayload(true);
+    persistStore();
+    addAuditLog('QUESTION_REVIEW_NO_WINNER', `قرعه‌کشی سوال ${idx + 1} بدون پاسخ‌دهنده صحیح واجد شرایط (${triggeredBy})`);
+    const payload = buildLiveQuestionPayload(true, false);
     io.emit('live_question_state', { ...payload, server_now: new Date().toISOString() });
     io.emit('settings_updated', getPublicSettings());
-    return { winner: null, alreadyDrawn: false };
+    return { winner: null, alreadyDrawn: false, noEligible: true };
   }
 
   const randomIndex = crypto.randomInt(0, eligibleAnswers.length);
@@ -1383,22 +1600,77 @@ function drawCurrentQuestionNow(triggeredBy: string) {
     drawn_at: drawnAt
   };
 
-  store.settings.current_question_phase = 'drawn';
-  store.settings.current_question_winner = winnerCard;
-  addAuditLog('DRAW_QUESTION_WINNER', `برنده سوال ${idx + 1}: ${chosen.registrant.first_name} ${chosen.registrant.last_name} (${triggeredBy})`);
+  // Start synchronized 11-digit rolling wheel across all clients before revealing winner PII
+  // Note: settings.digit_animation_speed is stored in ms (default 1500, range 200..10000)
+  const speedSettingMs = Number(store.settings.digit_animation_speed || 1500);
+  const rollDurationMs = Math.max(2800, Math.min(5500, Math.round(speedSettingMs * 2.5)));
+  const now = new Date();
+  const rollEndsAt = new Date(now.getTime() + rollDurationMs).toISOString();
 
-  const livePayload = buildLiveQuestionPayload(true);
-  io.emit('live_question_state', { ...livePayload, server_now: new Date().toISOString() });
-  io.emit('winner_selected', {
-    winner: {
-      ...winnerCard,
-      mobile: maskMobile(winnerCard.mobile)
-    },
-    question_index: idx
+  store.settings.current_question_phase = 'drawing';
+  store.settings.current_question_winner = winnerCard;
+  activeDrawRoll = {
+    ends_at: rollEndsAt,
+    duration_ms: rollDurationMs,
+    target_mobile: chosen.registrant.mobile
+  };
+  persistStore();
+
+  const publicRoll = {
+    ends_at: rollEndsAt,
+    duration_ms: rollDurationMs,
+    target_mobile: maskMobile(chosen.registrant.mobile)
+  };
+  const livePayload = buildLiveQuestionPayload(true, false);
+  io.emit('live_question_state', { ...livePayload, server_now: now.toISOString() });
+  io.emit('live_question_draw_roll', {
+    question_index: idx,
+    question_id: q.id,
+    draw_roll: publicRoll,
+    server_now: now.toISOString()
   });
   io.emit('settings_updated', getPublicSettings());
 
-  return { winner: winnerCard, alreadyDrawn: false };
+  drawRollTimerHandle = setTimeout(() => {
+    finalizeCurrentDrawRoll(triggeredBy);
+  }, rollDurationMs);
+
+  return {
+    winner: null,
+    rolling: true,
+    alreadyDrawn: false,
+    draw_roll: publicRoll
+  };
+}
+
+function prepareLiveQuestionAtIndex(idx: number) {
+  if (questionTimerHandle) {
+    clearTimeout(questionTimerHandle);
+    questionTimerHandle = null;
+  }
+  if (drawRollTimerHandle) {
+    clearTimeout(drawRollTimerHandle);
+    drawRollTimerHandle = null;
+  }
+  activeDrawRoll = null;
+
+  const activeQuestions = getActiveQuestions();
+  if (idx < 0 || idx >= activeQuestions.length) {
+    finishCompetitionNow('تمام سوالات مسابقه سوال‌به‌سوال به پایان رسید');
+    return null;
+  }
+
+  store.settings.current_question_index = idx;
+  store.settings.current_question_phase = 'ready';
+  store.settings.current_question_started_at = null;
+  store.settings.current_question_ends_at = null;
+  store.settings.current_question_winner = null;
+  persistStore();
+
+  const publicPayload = buildLiveQuestionPayload(false, false);
+  io.emit('live_question_state', { ...publicPayload, server_now: new Date().toISOString() });
+  io.emit('settings_updated', getPublicSettings());
+  return buildLiveQuestionPayload(true, true);
 }
 
 function startLiveQuestionAtIndex(idx: number) {
@@ -1406,6 +1678,12 @@ function startLiveQuestionAtIndex(idx: number) {
     clearTimeout(questionTimerHandle);
     questionTimerHandle = null;
   }
+  if (drawRollTimerHandle) {
+    clearTimeout(drawRollTimerHandle);
+    drawRollTimerHandle = null;
+  }
+  activeDrawRoll = null;
+
   const activeQuestions = getActiveQuestions();
   if (idx < 0 || idx >= activeQuestions.length) {
     finishCompetitionNow('تمام سوالات مسابقه سوال‌به‌سوال به پایان رسید');
@@ -1423,14 +1701,15 @@ function startLiveQuestionAtIndex(idx: number) {
   store.settings.current_question_winner = null;
   persistStore();
 
+  // When time runs out, transition to 'review' (waiting for admin to trigger draw wheel)
   questionTimerHandle = setTimeout(() => {
-    drawCurrentQuestionNow('اتمام زمان سوال');
+    closeCurrentQuestionNow('اتمام زمان سوال');
   }, durationSec * 1000);
 
-  const payload = buildLiveQuestionPayload(false);
-  io.emit('live_question_state', { ...payload, server_now: startedAt.toISOString() });
+  const publicPayload = buildLiveQuestionPayload(false, false);
+  io.emit('live_question_state', { ...publicPayload, server_now: startedAt.toISOString() });
   io.emit('settings_updated', getPublicSettings());
-  return payload;
+  return buildLiveQuestionPayload(true, true);
 }
 
 function scheduleTimedQuizEnd(endsAtIso: string) {
@@ -1452,22 +1731,29 @@ function scheduleTimedQuizEnd(endsAtIso: string) {
 if (store.settings.competition_status === 'running') {
   if (store.settings.competition_mode === 'timed_quiz' && store.settings.competition_ends_at) {
     scheduleTimedQuizEnd(store.settings.competition_ends_at);
-  } else if (
-    store.settings.competition_mode === 'live_question_draw' &&
-    store.settings.current_question_phase === 'answering' &&
-    store.settings.current_question_ends_at
-  ) {
-    const msLeft = new Date(store.settings.current_question_ends_at).getTime() - Date.now();
-    if (msLeft <= 0) {
-      drawCurrentQuestionNow('بازراه‌اندازی سرور پس از اتمام زمان سوال');
-    } else {
-      questionTimerHandle = setTimeout(() => drawCurrentQuestionNow('اتمام زمان سوال'), msLeft);
+  } else if (store.settings.competition_mode === 'live_question_draw') {
+    if (store.settings.current_question_phase === 'drawing') {
+      finalizeCurrentDrawRoll('بازراه‌اندازی سرور در میانه چرخش گردونه');
+    } else if (
+      store.settings.current_question_phase === 'answering' &&
+      store.settings.current_question_ends_at
+    ) {
+      const msLeft = new Date(store.settings.current_question_ends_at).getTime() - Date.now();
+      if (msLeft <= 0) {
+        closeCurrentQuestionNow('بازراه‌اندازی سرور پس از اتمام زمان سوال');
+      } else {
+        questionTimerHandle = setTimeout(() => closeCurrentQuestionNow('اتمام زمان سوال'), msLeft);
+      }
     }
   }
 }
 
 // Socket.io connections
 io.on('connection', (socket) => {
+  socket.emit('online_count_updated', {
+    online_count: connectedParticipants.size
+  });
+
   socket.on('join_competition', (payload: { session_id?: number; session_token?: string }) => {
     const sid = Number(payload?.session_id);
     const token = typeof payload?.session_token === 'string' ? payload.session_token.trim() : '';
@@ -1488,14 +1774,7 @@ io.on('connection', (socket) => {
     }
     connectedParticipants.get(sid)!.add(socket.id);
 
-    const activeQuestions = getActiveQuestions();
-    const curQ = activeQuestions[store.settings.current_question_index];
-    if (store.settings.competition_mode === 'live_question_draw' && curQ) {
-      io.emit('live_question_stats', {
-        question_id: curQ.id,
-        stats: getCurrentQuestionStats(curQ.id)
-      });
-    }
+    emitOnlineCount();
   });
 
   socket.on('disconnect', () => {
@@ -1505,6 +1784,7 @@ io.on('connection', (socket) => {
       const set = connectedParticipants.get(sid);
       set?.delete(socket.id);
       if (set && set.size === 0) connectedParticipants.delete(sid);
+      emitOnlineCount();
     }
   });
 });
@@ -1640,6 +1920,16 @@ app.put('/api/admin/settings', requireAdmin, (req: AuthenticatedRequest, res) =>
 
   addAuditLog('UPDATE_SETTINGS', `بروزرسانی تنظیمات توسط ${req.admin!.username}`);
   io.emit('settings_updated', getPublicSettings());
+  if (store.settings.competition_mode === 'live_question_draw') {
+    const activeQuestions = getActiveQuestions();
+    const curQ = activeQuestions[store.settings.current_question_index];
+    if (curQ) {
+      io.emit('live_question_stats', {
+        question_id: curQ.id,
+        stats: getCurrentQuestionStats(curQ.id)
+      });
+    }
+  }
   res.json({ success: true, settings: store.settings });
 });
 
@@ -1777,15 +2067,7 @@ app.get('/api/admin/stats', requireAdmin, (_req, res) => {
     });
 
   const activeQuestions = getActiveQuestions();
-  const rawLive = buildLiveQuestionPayload(true);
-  const currentLiveQuestion = rawLive
-    ? {
-        ...rawLive,
-        winner: store.settings.current_question_winner
-          ? { ...store.settings.current_question_winner }
-          : null
-      }
-    : null;
+  const currentLiveQuestion = buildLiveQuestionPayload(true, true);
 
   res.json({
     totalRegistrants,
@@ -1795,6 +2077,7 @@ app.get('/api/admin/stats', requireAdmin, (_req, res) => {
     presentCount,
     eligibleCount,
     winnerCount,
+    onlineCount: connectedParticipants.size,
     totalPossibleScore,
     totalQuestions: activeQuestions.length,
     currentLiveQuestion,
@@ -2079,11 +2362,12 @@ app.get('/api/competition/status', (req, res) => {
 
   const includeLiveAnswer =
     store.settings.current_question_phase === 'review' ||
+    store.settings.current_question_phase === 'drawing' ||
     store.settings.current_question_phase === 'drawn' ||
     store.settings.current_question_phase === 'finished' ||
     isAdmin;
 
-  const liveQuestion = buildLiveQuestionPayload(includeLiveAnswer);
+  const liveQuestion = buildLiveQuestionPayload(includeLiveAnswer, isAdmin);
   let myCurrentAnswer: string | null = null;
   if (callerSession && liveQuestion) {
     const found = store.competition_answers.find(
@@ -2092,22 +2376,25 @@ app.get('/api/competition/status', (req, res) => {
     myCurrentAnswer = found?.selected_answer ?? null;
   }
 
-  // Mask winner mobile inside settings broadcast for non-admin callers
+  // Mask winner mobile and hide winner identity while wheel is still spinning
+  const hideWinnerInRoll = store.settings.current_question_phase === 'drawing';
   const safeSettings = {
     ...store.settings,
-    current_question_winner: store.settings.current_question_winner
-      ? {
-          ...store.settings.current_question_winner,
-          mobile: isAdmin
-            ? store.settings.current_question_winner.mobile
-            : maskMobile(String(store.settings.current_question_winner.mobile || ''))
-        }
-      : null
+    current_question_winner:
+      !hideWinnerInRoll && store.settings.current_question_winner
+        ? {
+            ...store.settings.current_question_winner,
+            mobile: isAdmin
+              ? store.settings.current_question_winner.mobile
+              : maskMobile(String(store.settings.current_question_winner.mobile || ''))
+          }
+        : null
   };
 
   res.json({
     settings: safeSettings,
     server_now: new Date().toISOString(),
+    online_count: connectedParticipants.size,
     total_possible_score: getTotalPossibleScore(),
     questions: parsedQuestions,
     live_question: liveQuestion,
@@ -2131,15 +2418,19 @@ app.post('/api/admin/competition/start', requireAdmin, (_req, res) => {
 
   if (store.settings.competition_mode === 'live_question_draw') {
     store.settings.competition_ends_at = null;
-    addAuditLog('START_COMPETITION', 'مسابقه سوال‌به‌سوال زنده توسط ادمین آغاز شد');
+    addAuditLog('START_COMPETITION', 'مسابقه سوال‌به‌سوال زنده به حالت انتظار سوال ۱ منتقل شد');
     io.emit('competition_status_changed', {
       status: 'running',
       active: 1,
       mode: 'live_question_draw',
       server_now: now.toISOString()
     });
-    const livePayload = startLiveQuestionAtIndex(0);
-    return res.json({ success: true, message: 'مسابقه سوال‌به‌سوال آغاز شد.', live_question: livePayload });
+    const livePayload = prepareLiveQuestionAtIndex(0);
+    return res.json({
+      success: true,
+      message: 'مسابقه وارد حالت انتظار سوال ۱ شد؛ هر زمان آماده بودید روی «نمایش و شروع سوال ۱» بزنید.',
+      live_question: livePayload
+    });
   }
 
   // Mode 1: timed_quiz with full server-synced countdown
@@ -2171,7 +2462,48 @@ app.post('/api/admin/competition/start', requireAdmin, (_req, res) => {
   });
 });
 
-// Advance to Next Question in Mode 2 (Admin Protected)
+// Prepare Question in 'ready' Waiting Room (Admin Protected — does NOT reveal question or start timer yet)
+app.post('/api/admin/competition/prepare-question', requireAdmin, (req, res) => {
+  if (store.settings.competition_mode !== 'live_question_draw') {
+    return res.status(400).json({ error: 'حالت فعلی مسابقه «سوال‌به‌سوال» نیست.' });
+  }
+  const activeQuestions = getActiveQuestions();
+  const requestedIdx =
+    req.body?.index !== undefined && Number.isSafeInteger(Number(req.body.index))
+      ? Number(req.body.index)
+      : store.settings.current_question_index + 1;
+
+  if (requestedIdx >= activeQuestions.length) {
+    finishCompetitionNow('تمام سوالات مسابقه توسط ادمین به پایان رسید');
+    return res.json({ success: true, finished: true, message: 'تمام سوالات تمام شد و مسابقه پایان یافت.' });
+  }
+
+  store.settings.competition_status = 'running';
+  store.settings.competition_active = 1;
+  const livePayload = prepareLiveQuestionAtIndex(Math.max(0, requestedIdx));
+  addAuditLog('PREPARE_LIVE_QUESTION', `آماده‌سازی سوال ${Math.max(0, requestedIdx) + 1} در حالت انتظار`);
+  res.json({ success: true, finished: false, live_question: livePayload });
+});
+
+// Launch the currently prepared 'ready' Question (reveals question & starts timer — Admin Protected)
+app.post('/api/admin/competition/launch-question', requireAdmin, (_req, res) => {
+  if (store.settings.competition_mode !== 'live_question_draw') {
+    return res.status(400).json({ error: 'حالت فعلی مسابقه «سوال‌به‌سوال» نیست.' });
+  }
+  const activeQuestions = getActiveQuestions();
+  const idx = store.settings.current_question_index >= 0 ? store.settings.current_question_index : 0;
+  if (idx >= activeQuestions.length) {
+    finishCompetitionNow('تمام سوالات مسابقه به پایان رسید');
+    return res.json({ success: true, finished: true });
+  }
+  store.settings.competition_status = 'running';
+  store.settings.competition_active = 1;
+  const livePayload = startLiveQuestionAtIndex(idx);
+  addAuditLog('LAUNCH_LIVE_QUESTION', `نمایش و شروع تایمر سوال ${idx + 1}`);
+  res.json({ success: true, finished: false, live_question: livePayload });
+});
+
+// Advance to Next Question's 'ready' Waiting Screen in Mode 2 (Admin Protected)
 app.post('/api/admin/competition/next-question', requireAdmin, (_req, res) => {
   if (store.settings.competition_mode !== 'live_question_draw') {
     return res.status(400).json({ error: 'حالت فعلی مسابقه «سوال‌به‌سوال» نیست.' });
@@ -2185,23 +2517,82 @@ app.post('/api/admin/competition/next-question', requireAdmin, (_req, res) => {
 
   store.settings.competition_status = 'running';
   store.settings.competition_active = 1;
-  const livePayload = startLiveQuestionAtIndex(nextIdx);
-  addAuditLog('NEXT_LIVE_QUESTION', `رفتن به سوال ${nextIdx + 1}`);
+  const livePayload = prepareLiveQuestionAtIndex(nextIdx);
+  addAuditLog('NEXT_LIVE_QUESTION', `رفتن به حالت انتظار سوال ${nextIdx + 1}`);
   res.json({ success: true, finished: false, live_question: livePayload });
 });
 
-// Manually End Current Question Timer & Run Instant Draw (Admin Protected)
-app.post('/api/admin/competition/draw-current', requireAdmin, (_req, res) => {
+// Get Full Respondents List for a Live Question (Admin Protected — correct & incorrect)
+app.get('/api/admin/competition/question/:id/respondents', requireAdmin, (req, res) => {
+  const questionId = parsePositiveId(req.params.id);
+  if (!questionId) {
+    return res.status(400).json({ error: 'شناسه سوال نامعتبر است.' });
+  }
+  const allowRepeat = store.settings.allow_repeat_winners === 1;
+  const list = store.competition_answers
+    .filter((a) => a.question_id === questionId)
+    .map((a) => {
+      const session = store.competition_sessions.find((s) => s.id === a.session_id);
+      const reg = session ? store.registrants.find((r) => r.id === session.registrant_id) : undefined;
+      if (!session || !reg) return null;
+      const hasWon = hasRegistrantWon(reg.id);
+      return {
+        session_id: session.id,
+        registrant_id: reg.id,
+        first_name: reg.first_name,
+        last_name: reg.last_name,
+        mobile: reg.mobile,
+        organization: reg.organization || '',
+        selected_answer: a.selected_answer,
+        is_correct: a.is_correct,
+        has_won: hasWon,
+        eligible: a.is_correct === 1 && (allowRepeat || !hasWon),
+        answered_at: a.answered_at
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null)
+    .sort((a, b) => b.is_correct - a.is_correct || a.answered_at.localeCompare(b.answered_at));
+
+  res.json({
+    question_id: questionId,
+    stats: getCurrentQuestionStats(questionId),
+    respondents: list
+  });
+});
+
+// Manually Close Current Question Timer & Enter Review Phase (Admin Protected)
+app.post('/api/admin/competition/close-current', requireAdmin, (_req, res) => {
   if (store.settings.competition_mode !== 'live_question_draw') {
     return res.status(400).json({ error: 'این قابلیت مخصوص حالت «سوال‌به‌سوال» است.' });
   }
-  const result = drawCurrentQuestionNow('اجرای دستی توسط ادمین');
+  const result = closeCurrentQuestionNow('پایان دستی زمان سوال توسط ادمین');
   if (result.error) {
     return res.status(400).json({ error: result.error });
   }
   res.json({
     success: true,
-    alreadyDrawn: result.alreadyDrawn,
+    closed: result.closed,
+    alreadyClosed: Boolean(result.alreadyClosed),
+    live_question: result.live_question || buildLiveQuestionPayload(true, true)
+  });
+});
+
+// Trigger Synchronized Draw Wheel for Current Question (Admin Protected)
+app.post('/api/admin/competition/draw-current', requireAdmin, (_req, res) => {
+  if (store.settings.competition_mode !== 'live_question_draw') {
+    return res.status(400).json({ error: 'این قابلیت مخصوص حالت «سوال‌به‌سوال» است.' });
+  }
+  const result = drawCurrentQuestionNow('اجرای قرعه‌کشی توسط ادمین');
+  if (result.error) {
+    return res.status(400).json({ error: result.error });
+  }
+  res.json({
+    success: true,
+    rolling: Boolean((result as any).rolling),
+    alreadyDrawing: Boolean((result as any).alreadyDrawing),
+    alreadyDrawn: Boolean((result as any).alreadyDrawn),
+    noEligible: Boolean((result as any).noEligible),
+    draw_roll: (result as any).draw_roll || null,
     winner: result.winner
   });
 });
@@ -2338,29 +2729,13 @@ app.post('/api/competition/answer', (req, res) => {
   session.incorrect_count = incorrectCount;
   persistStore();
 
-  // In Mode 2, broadcast live answer stats and auto-draw early if every connected eligible participant has answered
+  // In Mode 2, broadcast live answer stats ONLY — never auto-pick winner before timer ends or admin closes
   if (store.settings.competition_mode === 'live_question_draw') {
     const liveStats = getCurrentQuestionStats(questionIdNum);
     io.emit('live_question_stats', {
       question_id: questionIdNum,
       stats: liveStats
     });
-
-    // Check early-complete only if there is at least 1 connected participant who can answer
-    const eligibleConnectedSids = [...connectedParticipants.keys()].filter((sid) => {
-      if (store.settings.allow_winners_to_answer === 1) return true;
-      const sess = store.competition_sessions.find((s) => s.id === sid);
-      return sess ? !hasRegistrantWon(sess.registrant_id) : false;
-    });
-
-    if (eligibleConnectedSids.length >= 1) {
-      const allAnswered = eligibleConnectedSids.every((sid) =>
-        store.competition_answers.some((a) => a.session_id === sid && a.question_id === questionIdNum)
-      );
-      if (allAnswered) {
-        drawCurrentQuestionNow('پاسخ‌دهی تمام شرکت‌کنندگان حاضر');
-      }
-    }
 
     // Do NOT reveal correctness before the question ends
     return res.json({ success: true, saved: true });

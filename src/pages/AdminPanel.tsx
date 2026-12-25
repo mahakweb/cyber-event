@@ -1,10 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { SolarIcon } from '../components/SolarIcon';
 import { ConfirmBottomSheet, ConfirmSheetTone } from '../components/ConfirmBottomSheet';
 import { PresentationAdminTab } from '../components/PresentationAdminTab';
+import { LiveDrawWheel } from '../components/LiveDrawWheel';
+import { WinnerRevealModal } from '../components/WinnerRevealModal';
 import { api, socket, setAdminAuthToken } from '../services/api';
-import { EventSettings, Registrant, Question, CompetitionSession, Winner, AuditLog } from '../types';
+import { EventSettings, Registrant, Question, CompetitionSession, Winner, AuditLog, LiveQuestionRespondent } from '../types';
 import { safeImageUrl } from '../utils/safeUrl';
 import {
   exportCsv,
@@ -75,7 +77,10 @@ const LOG_ACTION_LABELS: Record<string, string> = {
   START_COMPETITION: 'شروع مسابقه',
   FINISH_COMPETITION: 'پایان مسابقه',
   RESET_COMPETITION: 'بازنشانی مسابقه',
+  PREPARE_LIVE_QUESTION: 'آماده‌سازی سوال بعدی',
+  LAUNCH_LIVE_QUESTION: 'نمایش و شروع سوال',
   NEXT_LIVE_QUESTION: 'سوال بعدی',
+  CLOSE_LIVE_QUESTION: 'پایان زمان سوال',
   DRAW_QUESTION_WINNER: 'برنده سوال زنده',
   QUESTION_REVIEW_NO_WINNER: 'پایان سوال بدون برنده',
   DRAW_WINNER: 'انتخاب برنده قرعه‌کشی',
@@ -245,6 +250,45 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
   const [adminClockTick, setAdminClockTick] = useState<number>(Date.now());
   const [liveActionBusy, setLiveActionBusy] = useState(false);
 
+  // Live question respondents & winner reveal modal states
+  const [respondents, setRespondents] = useState<LiveQuestionRespondent[]>([]);
+  const [respondentFilter, setRespondentFilter] = useState<'all' | 'correct' | 'wrong' | 'eligible'>('all');
+  const [respondentsLoading, setRespondentsLoading] = useState(false);
+  const [adminWinnerModalOpen, setAdminWinnerModalOpen] = useState(false);
+  const lastAdminWinnerKeyRef = useRef<string | null>(null);
+  const activeRespondentQuestionIdRef = useRef<number | null>(null);
+
+  const fetchQuestionRespondents = async (questionId: number, silent = false) => {
+    if (!silent) setRespondentsLoading(true);
+    try {
+      const data = await api.getQuestionRespondents(questionId);
+      const list = Array.isArray(data)
+        ? data
+        : Array.isArray(data?.respondents)
+          ? data.respondents
+          : [];
+      setRespondents(list);
+      if (data?.stats) {
+        setStats((prev: any) => {
+          if (!prev?.currentLiveQuestion || prev.currentLiveQuestion.question?.id !== questionId) {
+            return prev;
+          }
+          return {
+            ...prev,
+            currentLiveQuestion: {
+              ...prev.currentLiveQuestion,
+              stats: data.stats
+            }
+          };
+        });
+      }
+    } catch {
+      if (!silent) setRespondents([]);
+    } finally {
+      if (!silent) setRespondentsLoading(false);
+    }
+  };
+
   const flashNotice = (success: boolean, text: string) => {
     setAdminNotice({ success, text });
     window.setTimeout(() => {
@@ -273,15 +317,45 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
 
     const handleLiveStats = (data: { question_id: number; stats: any }) => {
       setStats((prev: any) => {
-        if (!prev?.currentLiveQuestion || prev.currentLiveQuestion.question?.id !== data.question_id) {
-          return prev;
+        if (!prev) return prev;
+        const nextOnline =
+          typeof data.stats?.connected_count === 'number'
+            ? data.stats.connected_count
+            : prev.onlineCount;
+        if (!prev.currentLiveQuestion || prev.currentLiveQuestion.question?.id !== data.question_id) {
+          return { ...prev, onlineCount: nextOnline };
         }
         return {
           ...prev,
+          onlineCount: nextOnline,
           currentLiveQuestion: {
             ...prev.currentLiveQuestion,
             stats: data.stats
           }
+        };
+      });
+      if (isAdminLoggedIn && activeTab === 'dashboard' && data?.question_id) {
+        activeRespondentQuestionIdRef.current = data.question_id;
+        void fetchQuestionRespondents(data.question_id, true);
+      }
+    };
+
+    const handleOnlineCount = (data: { online_count: number }) => {
+      if (typeof data?.online_count !== 'number') return;
+      setStats((prev: any) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          onlineCount: data.online_count,
+          currentLiveQuestion: prev.currentLiveQuestion
+            ? {
+                ...prev.currentLiveQuestion,
+                stats: {
+                  ...prev.currentLiveQuestion.stats,
+                  connected_count: data.online_count
+                }
+              }
+            : prev.currentLiveQuestion
         };
       });
     };
@@ -289,15 +363,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
     socket.on('competition_status_changed', handleRefresh);
     socket.on('draw_status_changed', handleRefresh);
     socket.on('live_question_state', handleRefresh);
+    socket.on('live_question_draw_roll', handleRefresh);
     socket.on('winner_selected', handleRefresh);
     socket.on('live_question_stats', handleLiveStats);
+    socket.on('online_count_updated', handleOnlineCount);
 
     return () => {
       socket.off('competition_status_changed', handleRefresh);
       socket.off('draw_status_changed', handleRefresh);
       socket.off('live_question_state', handleRefresh);
+      socket.off('live_question_draw_roll', handleRefresh);
       socket.off('winner_selected', handleRefresh);
       socket.off('live_question_stats', handleLiveStats);
+      socket.off('online_count_updated', handleOnlineCount);
     };
   }, [isAdminLoggedIn, activeTab]);
 
@@ -307,6 +385,50 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
     const t = window.setInterval(() => setAdminClockTick(Date.now()), 500);
     return () => window.clearInterval(t);
   }, [isAdminLoggedIn, activeTab, settings?.competition_status]);
+
+  // Keep live question respondents synchronized and auto-open winner reveal modal once per draw
+  useEffect(() => {
+    const lq = stats?.currentLiveQuestion;
+    const qId = lq?.question?.id ?? null;
+    const phase = lq?.phase;
+
+    if (!isAdminLoggedIn || activeTab !== 'dashboard' || !qId) {
+      return;
+    }
+
+    if (phase === 'ready' || phase === 'waiting') {
+      if (activeRespondentQuestionIdRef.current !== null) {
+        activeRespondentQuestionIdRef.current = null;
+        setRespondents([]);
+        setRespondentFilter('all');
+      }
+    } else if (phase === 'answering' || phase === 'review' || phase === 'drawing' || phase === 'drawn') {
+      const changedQuestion = activeRespondentQuestionIdRef.current !== qId;
+      activeRespondentQuestionIdRef.current = qId;
+      if (changedQuestion) {
+        setRespondentFilter('all');
+        void fetchQuestionRespondents(qId, false);
+      } else if (phase === 'review' || phase === 'drawn') {
+        void fetchQuestionRespondents(qId, true);
+      }
+    }
+
+    if (phase === 'drawn' && lq?.winner) {
+      const key = `${lq.question?.id ?? lq.index}-${lq.winner.mobile}-${lq.winner.prize_title ?? ''}`;
+      if (lastAdminWinnerKeyRef.current !== key) {
+        lastAdminWinnerKeyRef.current = key;
+        setAdminWinnerModalOpen(true);
+      }
+    } else if (phase !== 'drawn') {
+      setAdminWinnerModalOpen(false);
+    }
+  }, [
+    isAdminLoggedIn,
+    activeTab,
+    stats?.currentLiveQuestion?.question?.id,
+    stats?.currentLiveQuestion?.phase,
+    stats?.currentLiveQuestion?.winner?.mobile
+  ]);
 
   const loadAdminData = async () => {
     try {
@@ -930,10 +1052,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
 
   const handleStartCompetition = async () => {
     setLiveActionBusy(true);
+    lastAdminWinnerKeyRef.current = null;
+    setAdminWinnerModalOpen(false);
+    setRespondents([]);
     try {
       const res = await api.startCompetition();
       if (res.success) {
-        flashNotice(true, res.message || 'مسابقه آنلاین با موفقیت آغاز شد.');
+        flashNotice(
+          true,
+          settings?.competition_mode === 'live_question_draw'
+            ? 'اتاق انتظار سوال ۱ فعال شد؛ هر زمان آماده بودید روی «شروع و نمایش سوال» بزنید.'
+            : (res.message || 'مسابقه آنلاین با موفقیت آغاز شد.')
+        );
         await loadAdminData();
       }
     } catch (err: any) {
@@ -943,14 +1073,32 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
     }
   };
 
+  const handleLaunchCurrentQuestion = async () => {
+    setLiveActionBusy(true);
+    try {
+      const res = await api.launchLiveQuestion();
+      if (res.success) {
+        flashNotice(true, 'سوال برای تمام شرکت‌کنندگان نمایش داده شد و تایمر آغاز گردید.');
+        await loadAdminData();
+      }
+    } catch (err: any) {
+      flashNotice(false, err.response?.data?.error || 'خطا در نمایش و شروع سوال.');
+    } finally {
+      setLiveActionBusy(false);
+    }
+  };
+
   const handleNextQuestion = async () => {
     setLiveActionBusy(true);
+    setAdminWinnerModalOpen(false);
     try {
       const res = await api.nextCompetitionQuestion();
       if (res.success) {
         flashNotice(
           true,
-          res.finished ? 'تمام سوالات به پایان رسید و مسابقه خاتمه یافت.' : 'سوال بعدی فعال شد.'
+          res.finished
+            ? 'تمام سوالات به پایان رسید و مسابقه خاتمه یافت.'
+            : 'اتاق انتظار سوال بعدی فعال شد؛ برای نمایش سوال و شروع تایمر روی «شروع و نمایش سوال» بزنید.'
         );
         await loadAdminData();
       }
@@ -961,23 +1109,65 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
     }
   };
 
+  const handleCloseCurrentQuestion = async () => {
+    setLiveActionBusy(true);
+    try {
+      const res = await api.closeCurrentQuestion();
+      if (res.success) {
+        flashNotice(true, 'زمان سوال بسته شد؛ حالا می‌توانید قرعه‌کشی این سوال را آغاز کنید.');
+        await loadAdminData();
+      }
+    } catch (err: any) {
+      flashNotice(false, err.response?.data?.error || 'خطا در بستن زمان سوال.');
+    } finally {
+      setLiveActionBusy(false);
+    }
+  };
+
   const handleDrawCurrentQuestion = async () => {
     setLiveActionBusy(true);
     try {
       const res = await api.drawCurrentQuestionWinner();
       if (res.success) {
-        flashNotice(
-          true,
-          res.winner
-            ? `برنده این سوال: ${res.winner.first_name} ${res.winner.last_name}`
-            : 'زمان سوال بسته شد؛ هیچ پاسخ‌دهنده صحیح واجد شرایطی نبود.'
-        );
+        if (res.rolling) {
+          flashNotice(true, 'گردونه قرعه‌کشی برای تمام کاربران آغاز شد...');
+        } else if (res.noEligible) {
+          flashNotice(false, 'هیچ پاسخ‌دهنده صحیح واجد شرایطی برای قرعه‌کشی این سوال وجود نداشت.');
+        } else if (res.winner) {
+          flashNotice(true, `برنده این سوال: ${res.winner.first_name} ${res.winner.last_name}`);
+        }
         await loadAdminData();
       }
     } catch (err: any) {
       flashNotice(false, err.response?.data?.error || 'خطا در قرعه‌کشی این سوال.');
     } finally {
       setLiveActionBusy(false);
+    }
+  };
+
+  const handleQuickToggleSetting = async (
+    key: 'allow_repeat_winners' | 'allow_winners_to_answer',
+    checked: boolean
+  ) => {
+    if (!settings) return;
+    const nextVal = checked ? 1 : 0;
+    setSettings({ ...settings, [key]: nextVal });
+    try {
+      await api.updateSettings({ [key]: nextVal });
+      flashNotice(
+        true,
+        key === 'allow_repeat_winners'
+          ? checked
+            ? 'برنده شدن مجدد برندگان قبلی فعال شد.'
+            : 'برنده شدن مجدد برندگان قبلی غیرفعال شد.'
+          : checked
+            ? 'پاسخ‌دهی برندگان قبلی در سوالات بعدی فعال شد.'
+            : 'پاسخ‌دهی برندگان قبلی در سوالات بعدی غیرفعال شد.'
+      );
+      await loadAdminData();
+    } catch (err: any) {
+      setSettings({ ...settings, [key]: checked ? 0 : 1 });
+      flashNotice(false, err.response?.data?.error || 'خطا در ذخیره تغییر.');
     }
   };
 
@@ -1183,7 +1373,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                         <span>
                           حالت:{' '}
                           <strong className="text-slate-800 dark:text-slate-200">
-                            {compMode === 'live_question_draw' ? 'سوال‌به‌سوال با قرعه‌کشی فوری' : 'آزمون زمان‌دار کامل'}
+                            {compMode === 'live_question_draw' ? 'سوال‌به‌سوال با قرعه‌کشی گردونه' : 'آزمون زمان‌دار کامل'}
                           </strong>
                         </span>
                         <span className="text-slate-300 dark:text-slate-700">·</span>
@@ -1290,41 +1480,216 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                     </div>
                   )}
 
-                  {/* Mode 2: Live Question-by-Question + Instant Draw Controls */}
-                  {compMode === 'live_question_draw' && (
+                  {/* Mode 2: Live Question-by-Question + Two-Step Draw Controls */}
+                  {compMode === 'live_question_draw' && (() => {
+                    const filteredRespondents = respondents.filter((r) => {
+                      if (respondentFilter === 'correct') return r.is_correct;
+                      if (respondentFilter === 'wrong') return !r.is_correct;
+                      if (respondentFilter === 'eligible') return r.eligible;
+                      return true;
+                    });
+                    const countAll = respondents.length;
+                    const countCorrect = respondents.filter((r) => r.is_correct).length;
+                    const countWrong = respondents.filter((r) => !r.is_correct).length;
+                    const countEligible = respondents.filter((r) => r.eligible).length;
+                    const showRespondentsSection = Boolean(
+                      liveQ &&
+                        compStatus !== 'waiting' &&
+                        (liveQ.phase === 'review' ||
+                          liveQ.phase === 'drawing' ||
+                          liveQ.phase === 'drawn' ||
+                          (liveQ.phase === 'answering' && countAll > 0))
+                    );
+
+                    return (
                     <div className="space-y-4">
+                      {/* Online presence banner (always visible, even before Q1 starts) */}
+                      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-emerald-500/8 border border-emerald-500/20">
+                        <div className="inline-flex items-center gap-2 text-xs sm:text-sm font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                          <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
+                          <SolarIcon name="users" className="w-4 h-4" />
+                          <span>شرکت‌کنندگان آنلاین هم‌اکنون: {stats.onlineCount ?? liveQ?.stats?.connected_count ?? 0} نفر</span>
+                        </div>
+                        <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                          {compStatus === 'waiting'
+                            ? 'آماده رفتن به انتظار سوال ۱'
+                            : liveQ?.phase === 'ready'
+                              ? 'در اتاق انتظار سوال (مخفی برای شرکت‌کنندگان)'
+                              : liveQ?.phase === 'answering'
+                                ? 'منتظر پایان زمان سوال یا اتمام دستی مدیر'
+                                : liveQ?.phase === 'review'
+                                  ? 'زمان پایان یافت؛ آماده قرعه‌کشی دستی'
+                                  : liveQ?.phase === 'drawing'
+                                    ? 'گردونه همگام در حال چرخش است...'
+                                    : liveQ?.phase === 'drawn'
+                                      ? 'برنده این سوال اعلام شد'
+                                      : 'مسابقه خاتمه یافته است'}
+                        </span>
+                      </div>
+
+                      {/* Pulsing banner when all online eligible participants answered */}
+                      {compStatus === 'running' &&
+                        liveQ?.phase === 'answering' &&
+                        liveQ.stats?.all_online_answered && (
+                          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 rounded-2xl bg-amber-500/15 border border-amber-500/40 text-amber-900 dark:text-amber-200 animate-pulse">
+                            <div className="inline-flex items-center gap-2 text-xs sm:text-sm font-bold">
+                              <SolarIcon name="check-circle" className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" />
+                              <span>همه شرکت‌کنندگان آنلاین پاسخ دادند! می‌توانید همین الان سوال را پایان دهید.</span>
+                            </div>
+                          </div>
+                        )}
+
+                      {/* Quick inline rules toggles */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <label className="flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-white/10 cursor-pointer">
+                          <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                            اجازه پاسخ برندگان قبلی در سوالات بعدی
+                          </span>
+                          <input
+                            type="checkbox"
+                            checked={settings?.allow_winners_to_answer === 1}
+                            onChange={(e) => handleQuickToggleSetting('allow_winners_to_answer', e.target.checked)}
+                            className="w-4 h-4 accent-[#e14974] rounded shrink-0"
+                          />
+                        </label>
+                        <label className="flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-white/10 cursor-pointer">
+                          <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                            اجازه برنده شدن مجدد در قرعه‌کشی
+                          </span>
+                          <input
+                            type="checkbox"
+                            checked={settings?.allow_repeat_winners === 1}
+                            onChange={(e) => handleQuickToggleSetting('allow_repeat_winners', e.target.checked)}
+                            className="w-4 h-4 accent-[#e14974] rounded shrink-0"
+                          />
+                        </label>
+                      </div>
+
                       {liveQ && compStatus !== 'waiting' && (
-                        <div className="p-5 rounded-2xl bg-slate-50/90 dark:bg-slate-950/60 border border-slate-200/80 dark:border-white/10 space-y-3">
+                        <div className="p-5 rounded-2xl bg-slate-50/90 dark:bg-slate-950/60 border border-slate-200/80 dark:border-white/10 space-y-4">
                           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                             <span className="font-bold text-[#e14974] dark:text-rose-400 tabular-nums">
                               سوال {liveQ.index + 1} از {liveQ.total_questions}
                               <span className="mx-2 text-slate-300 dark:text-slate-700">·</span>
-                              {liveQ.phase === 'answering'
-                                ? 'در حال دریافت پاسخ'
-                                : liveQ.phase === 'drawn'
-                                  ? 'قرعه‌کشی انجام شد'
+                              {liveQ.phase === 'ready'
+                                ? 'حالت انتظار — هنوز نمایش داده نشده'
+                                : liveQ.phase === 'answering'
+                                  ? 'در حال دریافت پاسخ'
                                   : liveQ.phase === 'review'
-                                    ? 'بدون برنده واجد شرایط'
-                                    : 'پایان‌یافته'}
+                                    ? 'بسته‌شده — آماده قرعه‌کشی'
+                                    : liveQ.phase === 'drawing'
+                                      ? 'در حال چرخش گردونه قرعه‌کشی'
+                                      : liveQ.phase === 'drawn'
+                                        ? 'قرعه‌کشی انجام شد'
+                                        : 'پایان‌یافته'}
                             </span>
                             {liveQ.phase === 'answering' && liveQ.ends_at && (
                               <span className="font-black text-base text-[#e14974] dark:text-rose-400 tabular-nums" dir="ltr">
                                 {formatCountdown(liveQ.ends_at)}
                               </span>
                             )}
-                          </div>
-                          <p className="font-bold text-slate-900 dark:text-white text-sm sm:text-base leading-relaxed">
-                            {liveQ.question?.text}
-                          </p>
-                          <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-                            <span>پاسخ‌های ثبت‌شده: <strong className="text-slate-900 dark:text-white">{liveQ.stats?.total_answered ?? 0}</strong></span>
-                            <span>صحیح: <strong className="text-emerald-600 dark:text-emerald-400">{liveQ.stats?.correct_count ?? 0}</strong></span>
-                            <span>واجد شرایط قرعه‌کشی: <strong className="text-[#e14974] dark:text-rose-400">{liveQ.stats?.eligible_count ?? 0}</strong></span>
-                            <span>کاربران آنلاین: <strong className="text-slate-900 dark:text-white">{liveQ.stats?.connected_count ?? 0}</strong></span>
+                            {liveQ.phase === 'ready' && liveQ.question?.time_limit && (
+                              <span className="text-xs font-bold text-slate-500 dark:text-slate-400 tabular-nums">
+                                زمان پاسخ‌دهی: {liveQ.question.time_limit} ثانیه
+                              </span>
+                            )}
                           </div>
 
-                          {liveQ.winner && (
-                            <div className="mt-2 p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex flex-wrap items-center justify-between gap-3">
+                          {/* Question text (admin preview even in ready state!) */}
+                          <div className="space-y-2.5">
+                            {liveQ.phase === 'ready' && (
+                              <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-amber-700 dark:text-amber-300 bg-amber-500/12 border border-amber-500/25 px-3 py-1 rounded-full">
+                                <SolarIcon name="lock" className="w-3.5 h-3.5" />
+                                <span>پیش‌نمایش مخصوص مدیر — شرکت‌کنندگان فعلاً فقط صفحه انتظار را می‌بینند</span>
+                              </div>
+                            )}
+                            <p className="font-bold text-slate-900 dark:text-white text-sm sm:text-base leading-relaxed">
+                              {liveQ.question?.text}
+                            </p>
+                            {Array.isArray(liveQ.question?.options) && liveQ.question.options.length > 0 && (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                                {liveQ.question.options.map((opt: string, idx: number) => {
+                                  const isCorrectOpt = opt === liveQ.question?.correct_answer;
+                                  return (
+                                    <div
+                                      key={idx}
+                                      className={`px-3 py-2 rounded-xl text-xs sm:text-sm border flex items-center justify-between gap-2 ${
+                                        isCorrectOpt
+                                          ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-800 dark:text-emerald-300 font-bold'
+                                          : 'bg-white dark:bg-slate-900/70 border-slate-200/70 dark:border-white/10 text-slate-700 dark:text-slate-300'
+                                      }`}
+                                    >
+                                      <span>{opt}</span>
+                                      {isCorrectOpt && (
+                                        <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 shrink-0">
+                                          پاسخ صحیح
+                                        </span>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+
+                          {/* 5 Clear live counters */}
+                          {liveQ.phase !== 'ready' && (
+                            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-center tabular-nums">
+                              <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900/80 border border-slate-200/70 dark:border-white/10">
+                                <span className="text-[11px] text-slate-500 dark:text-slate-400 block">آنلاین</span>
+                                <span className="text-lg font-black text-slate-900 dark:text-white">
+                                  {stats.onlineCount ?? liveQ.stats?.connected_count ?? 0}
+                                </span>
+                              </div>
+                              <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900/80 border border-slate-200/70 dark:border-white/10">
+                                <span className="text-[11px] text-slate-500 dark:text-slate-400 block">پاسخ‌داده</span>
+                                <span className="text-lg font-black text-slate-900 dark:text-white">
+                                  {liveQ.stats?.total_answered ?? 0}
+                                </span>
+                              </div>
+                              <div className="p-2.5 rounded-xl bg-emerald-500/8 border border-emerald-500/20">
+                                <span className="text-[11px] text-emerald-700 dark:text-emerald-400 block">صحیح</span>
+                                <span className="text-lg font-black text-emerald-600 dark:text-emerald-400">
+                                  {liveQ.stats?.correct_count ?? 0}
+                                </span>
+                              </div>
+                              <div className="p-2.5 rounded-xl bg-slate-200/60 dark:bg-slate-800/70 border border-slate-300/60 dark:border-white/10">
+                                <span className="text-[11px] text-slate-600 dark:text-slate-300 block">اشتباه</span>
+                                <span className="text-lg font-black text-slate-700 dark:text-slate-200">
+                                  {liveQ.stats?.wrong_count ?? Math.max(0, (liveQ.stats?.total_answered ?? 0) - (liveQ.stats?.correct_count ?? 0))}
+                                </span>
+                              </div>
+                              <div className="p-2.5 rounded-xl bg-rose-500/8 border border-rose-500/20 col-span-2 sm:col-span-1">
+                                <span className="text-[11px] text-[#e14974] dark:text-rose-400 block">واجد شرایط</span>
+                                <span className="text-lg font-black text-[#e14974] dark:text-rose-400">
+                                  {liveQ.stats?.eligible_count ?? 0}
+                                </span>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Live 11-digit wheel preview during 'drawing' phase (3 middle digits masked for projection safety) */}
+                          {liveQ.phase === 'drawing' && liveQ.draw_roll && (
+                            <LiveDrawWheel
+                              compact
+                              targetMobile={liveQ.draw_roll.target_mobile}
+                              endsAt={liveQ.draw_roll.ends_at}
+                              durationMs={liveQ.draw_roll.duration_ms}
+                              label="در حال چرخش همگام گردونه برای تمام شرکت‌کنندگان..."
+                            />
+                          )}
+
+                          {/* Review helper message when 0 eligible */}
+                          {liveQ.phase === 'review' && (liveQ.stats?.eligible_count ?? 0) === 0 && (
+                            <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
+                              <SolarIcon name="alert-circle" className="w-4 h-4 shrink-0" />
+                              <span>هیچ پاسخ‌دهنده صحیح واجد شرایطی برای این سوال وجود ندارد. می‌توانید به انتظار سوال بعدی بروید.</span>
+                            </div>
+                          )}
+
+                          {/* Persistent winner card after wheel stops */}
+                          {liveQ.phase !== 'drawing' && liveQ.winner && (
+                            <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex flex-wrap items-center justify-between gap-3">
                               <div className="space-y-0.5">
                                 <div className="text-xs font-bold text-emerald-700 dark:text-emerald-400">
                                   {liveQ.winner.prize_title}
@@ -1333,13 +1698,124 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                                   {liveQ.winner.first_name} {liveQ.winner.last_name}
                                 </div>
                                 <div className="text-xs text-slate-600 dark:text-slate-300 flex flex-wrap gap-x-3 gap-y-0.5">
-                                  {liveQ.winner.organization && <span>محل ثبت‌نام: <strong>{liveQ.winner.organization}</strong></span>}
-                                  <span className="tabular-nums" dir="ltr"><strong>{liveQ.winner.mobile}</strong></span>
+                                  {liveQ.winner.organization && <span>سازمان: <strong>{liveQ.winner.organization}</strong></span>}
+                                  <span className="tabular-nums font-bold text-[#e14974] dark:text-rose-400" dir="ltr">
+                                    {liveQ.winner.mobile}
+                                  </span>
                                   {liveQ.winner.selected_answer && (
                                     <span>پاسخ: <strong className="text-emerald-700 dark:text-emerald-400">{liveQ.winner.selected_answer}</strong></span>
                                   )}
                                 </div>
                               </div>
+                              <button
+                                type="button"
+                                onClick={() => setAdminWinnerModalOpen(true)}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white dark:bg-slate-900 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-bold hover:bg-emerald-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                              >
+                                <SolarIcon name="trophy" className="w-4 h-4" />
+                                <span>نمایش مجدد کارت برنده</span>
+                              </button>
+                            </div>
+                          )}
+
+                          {/* Full Filterable Respondents List for Admin */}
+                          {showRespondentsSection && (
+                            <div className="pt-4 border-t border-slate-200/70 dark:border-white/10 space-y-3">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="inline-flex items-center gap-2 text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100">
+                                  <SolarIcon name="users" className="w-4 h-4 text-[#e14974] dark:text-rose-400" />
+                                  <span>لیست پاسخ‌دهندگان این سوال</span>
+                                  <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                                    ({countAll} نفر)
+                                  </span>
+                                </div>
+
+                                <div className="flex flex-wrap gap-1.5 text-[11px] font-bold">
+                                  {(
+                                    [
+                                      { id: 'all', label: `همه (${countAll})` },
+                                      { id: 'correct', label: `صحیح (${countCorrect})` },
+                                      { id: 'wrong', label: `اشتباه (${countWrong})` },
+                                      { id: 'eligible', label: `واجد شرایط (${countEligible})` },
+                                    ] as const
+                                  ).map((tab) => (
+                                    <button
+                                      key={tab.id}
+                                      type="button"
+                                      onClick={() => setRespondentFilter(tab.id)}
+                                      className={`px-3 py-1 rounded-full transition-colors cursor-pointer tabular-nums ${
+                                        respondentFilter === tab.id
+                                          ? 'bg-[#e14974] text-white'
+                                          : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                      }`}
+                                    >
+                                      {tab.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+
+                              {respondentsLoading && respondents.length === 0 ? (
+                                <div className="py-5 text-center text-xs text-slate-500 dark:text-slate-400">
+                                  در حال بارگذاری لیست پاسخ‌دهندگان...
+                                </div>
+                              ) : filteredRespondents.length === 0 ? (
+                                <div className="py-5 text-center text-xs text-slate-500 dark:text-slate-400 bg-white/70 dark:bg-slate-900/40 rounded-xl border border-dashed border-slate-200 dark:border-white/10">
+                                  موردی در این فیلتر ثبت نشده است.
+                                </div>
+                              ) : (
+                                <div className="max-h-72 overflow-y-auto divide-y divide-slate-200/70 dark:divide-white/5 rounded-2xl bg-white dark:bg-slate-900/75 border border-slate-200/80 dark:border-white/10">
+                                  {filteredRespondents.map((r) => (
+                                    <div
+                                      key={r.session_id}
+                                      className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                                    >
+                                      <div className="min-w-0 space-y-0.5">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          <span className="font-bold text-slate-900 dark:text-white">
+                                            {r.first_name} {r.last_name}
+                                          </span>
+                                          {r.organization && (
+                                            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                              · {r.organization}
+                                            </span>
+                                          )}
+                                          {r.has_won && (
+                                            <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                                              برنده قبلی
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                          <span className="tabular-nums font-medium text-slate-700 dark:text-slate-300" dir="ltr">
+                                            {r.mobile}
+                                          </span>
+                                          <span>
+                                            پاسخ: <strong className="text-slate-800 dark:text-slate-200">{r.selected_answer}</strong>
+                                          </span>
+                                        </div>
+                                      </div>
+
+                                      <div className="flex items-center gap-1.5 shrink-0">
+                                        <span
+                                          className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                                            r.is_correct
+                                              ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400'
+                                              : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                                          }`}
+                                        >
+                                          {r.is_correct ? 'صحیح' : 'اشتباه'}
+                                        </span>
+                                        {r.eligible && (
+                                          <span className="px-2 py-1 rounded-full text-[10px] font-bold bg-rose-500/12 text-[#e14974] dark:text-rose-400">
+                                            واجد شرایط
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
                             </div>
                           )}
                         </div>
@@ -1348,61 +1824,97 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                       <div className="flex flex-wrap gap-2.5 items-center">
                         <button
                           type="button"
-                          disabled={liveActionBusy}
+                          disabled={liveActionBusy || liveQ?.phase === 'drawing'}
                           onClick={() =>
                             requestConfirm({
-                              title: compStatus === 'running' ? 'شروع مجدد از سوال ۱' : 'شروع مسابقه سوال‌به‌سوال',
-                              description: 'سوال اول برای تمام کاربران آنلاین نمایش داده می‌شود و تایمر پاسخ‌دهی آغاز خواهد شد.',
-                              confirmLabel: 'شروع مسابقه',
+                              title: compStatus === 'running' ? 'بازگشت به انتظار سوال ۱' : 'شروع مسابقه (انتظار سوال ۱)',
+                              description: 'کاربران به اتاق انتظار سوال ۱ منتقل می‌شوند تا شما هر زمان آماده بودید سوال را نمایش دهید و تایمر را آغاز کنید.',
+                              confirmLabel: 'رفتن به انتظار سوال ۱',
                               tone: 'success',
                               icon: 'trophy',
                               action: handleStartCompetition,
                             })
                           }
-                          className="bg-emerald-600 hover:bg-emerald-500 text-white px-6 py-2.5 rounded-full font-bold text-sm transition-all shadow-sm cursor-pointer disabled:opacity-50"
+                          className="bg-slate-800 hover:bg-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 text-white px-5 py-2.5 rounded-full font-bold text-sm transition-all shadow-sm cursor-pointer disabled:opacity-50"
                         >
-                          {compStatus === 'running' ? 'شروع مجدد از سوال ۱' : 'شروع مسابقه (سوال ۱)'}
+                          {compStatus === 'running' ? 'بازگشت به انتظار سوال ۱' : 'شروع مسابقه (انتظار سوال ۱)'}
                         </button>
 
+                        {/* Step 0: Ready waiting room → explicit launch to reveal question & start timer */}
+                        {compStatus === 'running' && liveQ?.phase === 'ready' && (
+                          <button
+                            type="button"
+                            disabled={liveActionBusy}
+                            onClick={handleLaunchCurrentQuestion}
+                            className="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 text-white px-6 py-2.5 rounded-full font-bold text-sm transition-all shadow-md cursor-pointer disabled:opacity-50"
+                          >
+                            <SolarIcon name="sparkles" className="w-4 h-4" />
+                            <span>شروع و نمایش سوال {liveQ.index + 1}</span>
+                          </button>
+                        )}
+
+                        {/* Step 1: While answering, let admin close timer to enter review phase (NOT instant draw!) */}
                         {compStatus === 'running' && liveQ?.phase === 'answering' && (
                           <button
                             type="button"
                             disabled={liveActionBusy}
                             onClick={() =>
                               requestConfirm({
-                                title: 'پایان زمان و قرعه‌کشی این سوال',
-                                description: 'پاسخ‌دهی به سوال فعلی بسته می‌شود و همین لحظه برنده از بین پاسخ‌دهندگان صحیح انتخاب خواهد شد.',
-                                confirmLabel: 'پایان زمان و قرعه‌کشی',
-                                tone: 'primary',
-                                icon: 'gift',
-                                action: handleDrawCurrentQuestion,
+                                title: 'پایان زمان این سوال',
+                                description: 'پاسخ‌دهی بسته می‌شود و آمار و لیست کامل پاسخ‌دهندگان نمایش داده خواهد شد. سپس می‌توانید دکمه قرعه‌کشی این سوال را بزنید.',
+                                confirmLabel: 'پایان زمان سوال',
+                                tone: 'warning',
+                                icon: 'clock',
+                                action: handleCloseCurrentQuestion,
                               })
                             }
-                            className="bg-gradient-to-l from-[#e14974] to-[#f4824f] text-white px-6 py-2.5 rounded-full font-bold text-sm transition-all shadow-sm cursor-pointer disabled:opacity-50"
+                            className={`${
+                              liveQ.stats?.all_online_answered
+                                ? 'bg-amber-500 hover:bg-amber-400 ring-4 ring-amber-500/30 animate-pulse'
+                                : 'bg-amber-600 hover:bg-amber-500'
+                            } text-white px-6 py-2.5 rounded-full font-bold text-sm transition-all shadow-sm cursor-pointer disabled:opacity-50`}
                           >
-                            پایان زمان و قرعه‌کشی همین سوال
+                            پایان زمان سوال
                           </button>
                         )}
 
-                        {compStatus === 'running' && liveQ && liveQ.phase !== 'answering' && (
+                        {/* Step 2: In review phase, clear button to launch synchronized 11-digit draw wheel */}
+                        {compStatus === 'running' && liveQ?.phase === 'review' && (
+                          <button
+                            type="button"
+                            disabled={liveActionBusy || (liveQ.stats?.eligible_count ?? 0) === 0}
+                            onClick={handleDrawCurrentQuestion}
+                            className="inline-flex items-center gap-2 bg-gradient-to-l from-[#e14974] to-[#f4824f] text-white px-6 py-2.5 rounded-full font-bold text-sm transition-all shadow-sm cursor-pointer disabled:opacity-45"
+                          >
+                            <SolarIcon name="gift" className="w-4 h-4" />
+                            <span>شروع قرعه‌کشی این سوال</span>
+                          </button>
+                        )}
+
+                        {/* Step 3: Next question waiting room (available after review or drawn) */}
+                        {compStatus === 'running' && liveQ && (liveQ.phase === 'review' || liveQ.phase === 'drawn') && (
                           <button
                             type="button"
                             disabled={liveActionBusy}
                             onClick={() =>
                               requestConfirm({
-                                title: isLastLiveQuestion ? 'پایان مسابقه زنده' : `نمایش سوال ${liveQ.index + 2}`,
+                                title: isLastLiveQuestion ? 'پایان مسابقه زنده' : `رفتن به انتظار سوال ${liveQ.index + 2}`,
                                 description: isLastLiveQuestion
                                   ? 'این آخرین سوال بود؛ با تایید، مسابقه به پایان می‌رسد.'
-                                  : `سوال ${liveQ.index + 2} بلافاصله برای تمام کاربران آنلاین نمایش داده می‌شود.`,
-                                confirmLabel: isLastLiveQuestion ? 'پایان مسابقه' : 'ارسال سوال بعدی',
+                                  : `همه کاربران به اتاق انتظار سوال ${liveQ.index + 2} می‌روند. تا شما دکمه «شروع و نمایش سوال» را نزنید، سوال نمایش داده نمی‌شود و تایمر شروع نخواهد شد.`,
+                                confirmLabel: isLastLiveQuestion ? 'پایان مسابقه' : `انتظار سوال ${liveQ.index + 2}`,
                                 tone: isLastLiveQuestion ? 'warning' : 'primary',
-                                icon: isLastLiveQuestion ? 'award' : 'sparkles',
+                                icon: isLastLiveQuestion ? 'award' : 'clock',
                                 action: handleNextQuestion,
                               })
                             }
-                            className="bg-gradient-to-l from-[#e14974] to-[#f4824f] text-white px-6 py-2.5 rounded-full font-bold text-sm transition-all shadow-sm cursor-pointer disabled:opacity-50"
+                            className={`${
+                              liveQ.phase === 'drawn'
+                                ? 'bg-gradient-to-l from-[#e14974] to-[#f4824f] text-white'
+                                : 'bg-slate-900 dark:bg-slate-800 hover:bg-slate-700 text-white'
+                            } px-6 py-2.5 rounded-full font-bold text-sm transition-all shadow-sm cursor-pointer disabled:opacity-50`}
                           >
-                            {isLastLiveQuestion ? 'پایان مسابقه' : `سوال بعدی (${liveQ.index + 2})`}
+                            {isLastLiveQuestion ? 'پایان مسابقه' : `رفتن به انتظار سوال ${liveQ.index + 2}`}
                           </button>
                         )}
 
@@ -1442,7 +1954,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                         </button>
                       </div>
                     </div>
-                  )}
+                    );
+                  })()}
                 </div>
               </div>
             );
@@ -2613,7 +3126,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
                               )}
                             </div>
                             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                              هر سوال زمان مشخص دارد؛ با پایان زمان یا پاسخ همه افراد، همان لحظه از بین پاسخ‌دهندگان صحیح قرعه‌کشی می‌شود و مدیر سوال بعدی را نمایش می‌دهد.
+                              هر سوال زمان مشخص دارد؛ پس از اتمام زمان سوال، آمار آنلاین‌ها و پاسخ‌های صحیح نمایش داده می‌شود و با زدن دکمه «شروع قرعه‌کشی»، گردونه ۱۱ رقمی شماره برنده به‌صورت همگام برای همه می‌چرخد.
                             </p>
                           </button>
                         </div>
@@ -3270,6 +3783,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ isAdminLoggedIn, onAdmin
         loading={confirmBusy}
         onConfirm={executeConfirmSheet}
         onCancel={closeConfirmSheet}
+      />
+
+      <WinnerRevealModal
+        open={adminWinnerModalOpen && stats?.currentLiveQuestion?.phase === 'drawn'}
+        winner={stats?.currentLiveQuestion?.winner || null}
+        questionIndex={stats?.currentLiveQuestion?.index}
+        maskMiddleThree={true}
+        onClose={() => setAdminWinnerModalOpen(false)}
+        primaryActionLabel={
+          stats?.currentLiveQuestion
+            ? stats.currentLiveQuestion.index >= stats.currentLiveQuestion.total_questions - 1
+              ? 'پایان مسابقه'
+              : `رفتن به انتظار سوال ${stats.currentLiveQuestion.index + 2}`
+            : undefined
+        }
+        primaryActionDisabled={liveActionBusy}
+        onPrimaryAction={handleNextQuestion}
       />
     </div>
   );

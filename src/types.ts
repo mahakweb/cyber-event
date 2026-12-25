@@ -41,7 +41,7 @@ export interface EventSettings {
   allow_repeat_winners: number;
   allow_winners_to_answer: number;
   current_question_index: number;
-  current_question_phase: 'waiting' | 'answering' | 'review' | 'drawn' | 'finished';
+  current_question_phase: 'waiting' | 'ready' | 'answering' | 'review' | 'drawing' | 'drawn' | 'finished';
   current_question_started_at: string | null;
   current_question_ends_at: string | null;
   current_question_winner: LiveWinnerCard | null;
@@ -66,6 +66,26 @@ export interface EventSettings {
   presentation_file_type: '' | 'pdf' | 'pptx';
   presentation_file_pages: number;
   presentation_file_uploaded_at: string | null;
+}
+
+export interface LiveDrawRoll {
+  ends_at: string;
+  duration_ms: number;
+  target_mobile: string;
+}
+
+export interface LiveQuestionRespondent {
+  session_id: number;
+  registrant_id: number;
+  first_name: string;
+  last_name: string;
+  mobile: string;
+  organization: string;
+  selected_answer: string;
+  is_correct: number;
+  has_won: boolean;
+  eligible: boolean;
+  answered_at: string;
 }
 
 export interface LiveWinnerCard {

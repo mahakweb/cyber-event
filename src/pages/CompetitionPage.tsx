@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { SolarIcon } from '../components/SolarIcon';
 import { ConfirmBottomSheet } from '../components/ConfirmBottomSheet';
+import { LiveDrawWheel } from '../components/LiveDrawWheel';
+import { WinnerRevealModal } from '../components/WinnerRevealModal';
 import { api, socket } from '../services/api';
-import { EventSettings, Question, CompetitionSession, Registrant, LiveWinnerCard } from '../types';
+import { EventSettings, Question, CompetitionSession, Registrant, LiveWinnerCard, LiveDrawRoll } from '../types';
 
 interface CompetitionPageProps {
   navigate: (route: string) => void;
@@ -11,19 +13,23 @@ interface CompetitionPageProps {
 interface LiveQuestionStats {
   total_answered: number;
   correct_count: number;
+  wrong_count?: number;
   eligible_count: number;
   connected_count: number;
+  eligible_connected_count?: number;
+  all_online_answered?: boolean;
 }
 
 interface LiveQuestionPayload {
   index: number;
   total_questions: number;
-  phase: 'waiting' | 'answering' | 'review' | 'drawn' | 'finished';
+  phase: 'waiting' | 'ready' | 'answering' | 'review' | 'drawing' | 'drawn' | 'finished';
   started_at: string | null;
   ends_at: string | null;
   question: Question;
   stats: LiveQuestionStats;
   winner: LiveWinnerCard | null;
+  draw_roll?: LiveDrawRoll | null;
   server_now?: string;
 }
 
@@ -60,6 +66,10 @@ export const CompetitionPage: React.FC<CompetitionPageProps> = ({ navigate }) =>
   const [liveSecondsLeft, setLiveSecondsLeft] = useState<number>(0);
   const [callerHasWon, setCallerHasWon] = useState(false);
   const [liveSubmitting, setLiveSubmitting] = useState(false);
+  const [onlineCount, setOnlineCount] = useState<number>(0);
+  const [editingLiveAnswer, setEditingLiveAnswer] = useState(false);
+  const [winnerModalOpen, setWinnerModalOpen] = useState(false);
+  const lastOpenedWinnerKeyRef = useRef<string | null>(null);
 
   // Result state
   const [resultData, setResultData] = useState<any>(null);
@@ -128,9 +138,15 @@ export const CompetitionPage: React.FC<CompetitionPageProps> = ({ navigate }) =>
       setQuestions(res.questions || []);
       setTotalPossibleScore(Number(res.total_possible_score || 0));
       setCallerHasWon(Boolean(res.caller_has_won));
+      if (typeof res.online_count === 'number') {
+        setOnlineCount(res.online_count);
+      }
 
       if (res.live_question) {
         setLiveQuestion(res.live_question);
+        if (typeof res.live_question.stats?.connected_count === 'number') {
+          setOnlineCount(res.live_question.stats.connected_count);
+        }
         if (res.my_current_answer && res.live_question.question?.id) {
           setSelectedAnswers(prev => ({
             ...prev,
@@ -204,16 +220,64 @@ export const CompetitionPage: React.FC<CompetitionPageProps> = ({ navigate }) =>
     const handleLiveQuestionState = (payload: LiveQuestionPayload) => {
       if (payload.server_now) updateServerClock(payload.server_now);
       setLiveQuestion(payload);
-      setSaveNotice(null);
-      if (payload.winner && registrantRef.current && payload.winner.registrant_id === registrantRef.current.id) {
-        setCallerHasWon(true);
+      if (typeof payload.stats?.connected_count === 'number') {
+        setOnlineCount(payload.stats.connected_count);
       }
-      if (sessionRef.current && stepRef.current === 'waiting' && payload.phase === 'answering') {
+      setSaveNotice(null);
+      if (payload.phase === 'ready' || payload.phase === 'answering') {
+        setEditingLiveAnswer(false);
+        setWinnerModalOpen(false);
+      }
+      if (
+        payload.phase === 'drawn' &&
+        payload.winner
+      ) {
+        const key = `${payload.question?.id}-${payload.winner.registrant_id}-${payload.winner.rank}`;
+        if (lastOpenedWinnerKeyRef.current !== key) {
+          lastOpenedWinnerKeyRef.current = key;
+          setWinnerModalOpen(true);
+        }
+        if (registrantRef.current && payload.winner.registrant_id === registrantRef.current.id) {
+          setCallerHasWon(true);
+        }
+      }
+      if (
+        sessionRef.current &&
+        stepRef.current === 'waiting' &&
+        (payload.phase === 'ready' || payload.phase === 'answering')
+      ) {
         setStep('arena');
       }
     };
 
+    const handleLiveQuestionDrawRoll = (data: {
+      question_index: number;
+      question_id: number;
+      draw_roll: LiveDrawRoll;
+      server_now?: string;
+    }) => {
+      if (data.server_now) updateServerClock(data.server_now);
+      setLiveQuestion(prev => {
+        if (!prev || prev.question?.id !== data.question_id) return prev;
+        return {
+          ...prev,
+          phase: 'drawing',
+          winner: null,
+          draw_roll: data.draw_roll
+        };
+      });
+    };
+
+    const handleOnlineCountUpdated = (data: { online_count: number }) => {
+      if (typeof data?.online_count === 'number') {
+        setOnlineCount(data.online_count);
+      }
+    };
+
     const handleLiveQuestionStats = (data: { question_id: number; stats: LiveQuestionStats }) => {
+      if (typeof data.stats?.connected_count === 'number') {
+        setOnlineCount(data.stats.connected_count);
+      }
       setLiveQuestion(prev => {
         if (!prev || prev.question?.id !== data.question_id) return prev;
         return { ...prev, stats: data.stats };
@@ -233,7 +297,9 @@ export const CompetitionPage: React.FC<CompetitionPageProps> = ({ navigate }) =>
     socket.on('connect', handleConnect);
     socket.on('competition_status_changed', handleCompetitionStatus);
     socket.on('live_question_state', handleLiveQuestionState);
+    socket.on('live_question_draw_roll', handleLiveQuestionDrawRoll);
     socket.on('live_question_stats', handleLiveQuestionStats);
+    socket.on('online_count_updated', handleOnlineCountUpdated);
     socket.on('winner_selected', handleWinnerSelected);
     socket.on('settings_updated', handleSettingsUpdated);
 
@@ -241,7 +307,9 @@ export const CompetitionPage: React.FC<CompetitionPageProps> = ({ navigate }) =>
       socket.off('connect', handleConnect);
       socket.off('competition_status_changed', handleCompetitionStatus);
       socket.off('live_question_state', handleLiveQuestionState);
+      socket.off('live_question_draw_roll', handleLiveQuestionDrawRoll);
       socket.off('live_question_stats', handleLiveQuestionStats);
+      socket.off('online_count_updated', handleOnlineCountUpdated);
       socket.off('winner_selected', handleWinnerSelected);
       socket.off('settings_updated', handleSettingsUpdated);
     };
@@ -358,7 +426,7 @@ export const CompetitionPage: React.FC<CompetitionPageProps> = ({ navigate }) =>
     }
   };
 
-  // Mode 2: submit answer for current active question (no correctness spoiler while answering)
+  // Mode 2: submit answer for current active question (shows calm waiting view immediately after saving)
   const handleSelectLiveAnswer = async (answer: string) => {
     if (!session || !liveQuestion || liveQuestion.phase !== 'answering') return;
     const qId = liveQuestion.question.id;
@@ -367,6 +435,7 @@ export const CompetitionPage: React.FC<CompetitionPageProps> = ({ navigate }) =>
     setSelectedAnswers(prev => ({ ...prev, [qId]: answer }));
     try {
       await api.submitAnswer(session.id, qId, answer, sessionToken || undefined);
+      setEditingLiveAnswer(false);
     } catch (err: any) {
       setSaveNotice(err.response?.data?.error || 'امکان ثبت پاسخ در این لحظه وجود ندارد.');
     } finally {
@@ -386,10 +455,31 @@ export const CompetitionPage: React.FC<CompetitionPageProps> = ({ navigate }) =>
   const timedProgressPct = settings?.competition_ends_at
     ? Math.max(0, Math.min(100, (quizSecondsLeft / quizDurationSec) * 100))
     : 0;
+  const displayOnlineCount = liveQuestion?.stats?.connected_count ?? onlineCount;
+  const isCenteredStep = step === 'login';
 
   return (
-    <div className="flex-grow flex items-center justify-center px-3 sm:px-6 py-8 sm:py-14">
-      <div className="w-full max-w-3xl">
+    <div
+      className={`flex-grow flex justify-center px-3 sm:px-6 ${
+        isCenteredStep ? 'items-center py-8 sm:py-14' : 'items-start pt-5 sm:pt-8 pb-14'
+      }`}
+    >
+      <div className="w-full max-w-3xl space-y-4">
+        {/* Always-visible Online Presence Bar right below the sticky header (never clipped!) */}
+        {step !== 'login' && step !== 'result' && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-2xl bg-white/90 dark:bg-[#111629]/90 backdrop-blur-xl border border-emerald-500/25 shadow-sm tabular-nums">
+            <div className="inline-flex items-center gap-2 text-xs sm:text-sm font-bold text-emerald-700 dark:text-emerald-400">
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0" aria-hidden="true" />
+              <SolarIcon name="users" className="w-4 h-4 shrink-0" />
+              <span>{displayOnlineCount} نفر هم‌اکنون آنلاین هستند</span>
+            </div>
+            {mode === 'live_question_draw' && liveQuestion && (
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                سوال {liveQuestion.index + 1} از {liveQuestion.total_questions}
+              </span>
+            )}
+          </div>
+        )}
         {/* 1. Login Step */}
         {step === 'login' && (
           <div className={`${cardShell} p-7 sm:p-11 max-w-md mx-auto text-center`}>
@@ -451,7 +541,7 @@ export const CompetitionPage: React.FC<CompetitionPageProps> = ({ navigate }) =>
               <SolarIcon name={mode === 'live_question_draw' ? 'sparkles' : 'clock'} className="w-4 h-4 text-[#e14974] dark:text-rose-400" />
               <span>
                 {mode === 'live_question_draw'
-                  ? 'حالت مسابقه: سوال‌به‌سوال زنده با قرعه‌کشی فوری'
+                  ? 'حالت مسابقه: سوال‌به‌سوال زنده با قرعه‌کشی'
                   : `حالت مسابقه: آزمون زمان‌دار (${Math.max(1, Math.round(quizDurationSec / 60))} دقیقه)`}
               </span>
             </div>
@@ -652,16 +742,42 @@ export const CompetitionPage: React.FC<CompetitionPageProps> = ({ navigate }) =>
 
           if (!liveQuestion) {
             return (
-              <div className={`${cardShell} p-8 sm:p-12 max-w-lg mx-auto text-center`}>
-                <div className="w-16 h-16 bg-rose-500/12 text-[#e14974] dark:text-rose-400 rounded-2xl flex items-center justify-center mx-auto mb-5">
+              <div className={`${cardShell} p-8 sm:p-12 max-w-lg mx-auto text-center space-y-4`}>
+                <div className="w-16 h-16 bg-rose-500/12 text-[#e14974] dark:text-rose-400 rounded-2xl flex items-center justify-center mx-auto">
                   <SolarIcon name="clock" className="w-8 h-8" />
                 </div>
-                <h3 className="text-xl font-black text-slate-900 dark:text-white mb-2">
+                <h3 className="text-xl font-black text-slate-900 dark:text-white">
                   در انتظار نمایش سوال بعدی
                 </h3>
                 <p className="text-slate-600 dark:text-slate-300 text-sm leading-relaxed">
-                  لطفاً روی همین صفحه بمانید؛ به محض فعال‌شدن سوال جدید، به‌صورت خودکار نمایش داده می‌شود.
+                  لطفاً روی همین صفحه بمانید؛ به محض فعال‌شدن سوال جدید توسط مدیر، به‌صورت خودکار نمایش داده می‌شود.
                 </p>
+              </div>
+            );
+          }
+
+          // Phase: ready (waiting room between questions before admin reveals the question & starts timer)
+          if (liveQuestion.phase === 'ready') {
+            return (
+              <div className={`${cardShell} p-8 sm:p-12 max-w-xl mx-auto text-center space-y-5`}>
+                <div className="w-20 h-20 bg-gradient-to-br from-rose-500/15 to-orange-400/15 text-[#e14974] dark:text-rose-400 rounded-3xl flex items-center justify-center mx-auto">
+                  <SolarIcon name="sparkles" className="w-10 h-10" />
+                </div>
+                <div className="space-y-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#e14974] dark:text-rose-400 tabular-nums">
+                    سوال {liveQuestion.index + 1} از {liveQuestion.total_questions}
+                  </span>
+                  <h3 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white">
+                    آماده سوال {liveQuestion.index + 1} باشید
+                  </h3>
+                  <p className="text-slate-600 dark:text-slate-300 text-sm sm:text-base leading-relaxed">
+                    زمان‌بندی و متن سوال هنوز آغاز نشده است. به محض اینکه مدیریت دکمه شروع سوال را بزند، سوال به‌طور هم‌زمان برای همه نمایش داده می‌شود.
+                  </p>
+                </div>
+                <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-slate-100 dark:bg-slate-800/80 text-xs font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                  <SolarIcon name="clock" className="w-4 h-4 text-[#e14974] dark:text-rose-400" />
+                  <span>مدت پاسخ‌دهی این سوال: {liveQuestion.question?.time_limit || settings?.question_time_limit || 30} ثانیه</span>
+                </div>
               </div>
             );
           }
@@ -669,198 +785,331 @@ export const CompetitionPage: React.FC<CompetitionPageProps> = ({ navigate }) =>
           const q = liveQuestion.question;
           const myChoice = selectedAnswers[q.id];
           const isAnswering = liveQuestion.phase === 'answering';
-          const isRevealed = liveQuestion.phase === 'review' || liveQuestion.phase === 'drawn';
+          const isReview = liveQuestion.phase === 'review';
+          const isDrawing = liveQuestion.phase === 'drawing';
+          const isDrawn = liveQuestion.phase === 'drawn';
+          const isRevealed = isReview || isDrawing || isDrawn;
           const cannotAnswerBecauseWon = callerHasWon && settings?.allow_winners_to_answer === 0 && isAnswering;
+          const playingWithoutPrize =
+            callerHasWon &&
+            settings?.allow_winners_to_answer === 1 &&
+            settings?.allow_repeat_winners === 0 &&
+            isAnswering;
           const qLimit = Math.max(5, Number(q.time_limit || settings?.question_time_limit || 30));
-          const pct = isAnswering ? Math.max(0, Math.min(100, (liveSecondsLeft / qLimit) * 100)) : 0;
+          const pct = isAnswering ? Math.max(0, Math.min(100, (liveSecondsLeft / qLimit) * 100)) : 100;
           const iAnsweredCorrectly = isRevealed && myChoice && q.correct_answer && myChoice === q.correct_answer;
+          const wrongCount =
+            typeof liveQuestion.stats?.wrong_count === 'number'
+              ? liveQuestion.stats.wrong_count
+              : Math.max(0, (liveQuestion.stats?.total_answered ?? 0) - (liveQuestion.stats?.correct_count ?? 0));
+          const showWaitingAfterAnswer = isAnswering && Boolean(myChoice) && !editingLiveAnswer && !cannotAnswerBecauseWon;
 
           return (
-            <div className={`${cardShell} overflow-hidden`}>
-              {/* Per-question timer rail */}
-              <div className="h-1.5 w-full bg-slate-100 dark:bg-slate-800/80">
-                <div
-                  className={`h-full transition-all duration-300 ${
-                    liveUrgent
-                      ? 'bg-gradient-to-l from-red-500 to-rose-500'
-                      : 'bg-gradient-to-l from-[#e14974] via-[#f0606b] to-[#f4824f]'
-                  }`}
-                  style={{ width: `${isRevealed ? 100 : pct}%` }}
-                />
-              </div>
+            <>
+              <div className={`${cardShell} overflow-hidden`}>
+                {/* Per-question timer rail */}
+                <div className="h-1.5 w-full bg-slate-100 dark:bg-slate-800/80">
+                  <div
+                    className={`h-full transition-all duration-300 ${
+                      liveUrgent
+                        ? 'bg-gradient-to-l from-red-500 to-rose-500'
+                        : isDrawing
+                          ? 'bg-gradient-to-l from-amber-500 via-[#e14974] to-[#f4824f] animate-pulse'
+                          : 'bg-gradient-to-l from-[#e14974] via-[#f0606b] to-[#f4824f]'
+                    }`}
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
 
-              <div className="p-5 sm:p-9 space-y-6">
-                {/* Header bar */}
-                <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100 dark:border-white/5">
-                  <div className="flex items-center gap-2 text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
-                    <span>سوال {liveQuestion.index + 1} از {liveQuestion.total_questions}</span>
-                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-                    <span className="text-slate-500 dark:text-slate-400">
-                      پاسخ ثبت‌شده: {liveQuestion.stats?.total_answered ?? 0}
-                    </span>
+                <div className="p-5 sm:p-9 space-y-6">
+                  {/* Question meta & countdown bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 pb-4 border-b border-slate-100 dark:border-white/5">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                      <span>سوال {liveQuestion.index + 1} از {liveQuestion.total_questions}</span>
+                      <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                      <span className="text-slate-500 dark:text-slate-400">
+                        پاسخ‌داده: {liveQuestion.stats?.total_answered ?? 0}
+                      </span>
+                    </div>
+
+                    {isAnswering ? (
+                      <div
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-sm font-black tabular-nums border ${
+                          liveUrgent
+                            ? 'bg-red-500/10 border-red-500/30 text-red-600 dark:text-red-400'
+                            : 'bg-rose-500/10 border-rose-500/20 text-[#e14974] dark:text-rose-400'
+                        }`}
+                      >
+                        <SolarIcon name="clock" className="w-4 h-4" />
+                        <span>{liveSecondsLeft} ثانیه</span>
+                      </div>
+                    ) : isDrawing ? (
+                      <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-amber-500/12 border border-amber-500/30 text-amber-700 dark:text-amber-300">
+                        <SolarIcon name="sparkles" className="w-4 h-4 animate-pulse" />
+                        <span>در حال قرعه‌کشی...</span>
+                      </div>
+                    ) : (
+                      <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-emerald-500/10 border border-emerald-500/25 text-emerald-700 dark:text-emerald-400">
+                        <SolarIcon name="check-circle" className="w-4 h-4" />
+                        <span>{isReview ? 'آماده قرعه‌کشی' : 'قرعه‌کشی انجام شد'}</span>
+                      </div>
+                    )}
                   </div>
 
-                  {isAnswering ? (
-                    <div
-                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-sm font-black tabular-nums border ${
-                        liveUrgent
-                          ? 'bg-red-500/10 border-red-500/30 text-red-600 dark:text-red-400'
-                          : 'bg-rose-500/10 border-rose-500/20 text-[#e14974] dark:text-rose-400'
-                      }`}
-                    >
-                      <SolarIcon name="clock" className="w-4 h-4" />
-                      <span>{liveSecondsLeft} ثانیه</span>
+                  {/* Question text */}
+                  <h3 className="text-lg sm:text-2xl font-bold text-slate-900 dark:text-white leading-relaxed [text-wrap:balance]">
+                    {q.text}
+                  </h3>
+
+                  {/* Subtle info when previous winner can answer for fun but won't re-win */}
+                  {playingWithoutPrize && (
+                    <div className="px-4 py-2.5 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
+                      <SolarIcon name="trophy" className="w-4 h-4 shrink-0" />
+                      <span>شما قبلاً برنده شده‌اید؛ می‌توانید برای همراهی پاسخ دهید اما نام شما دوباره در قرعه‌کشی قرار نمی‌گیرد.</span>
+                    </div>
+                  )}
+
+                  {/* Winner lockout notice when repeat answering is disabled */}
+                  {cannotAnswerBecauseWon ? (
+                    <div className="p-6 rounded-3xl bg-gradient-to-br from-emerald-500/10 to-teal-500/5 border border-emerald-500/25 text-center space-y-2">
+                      <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto">
+                        <SolarIcon name="trophy" className="w-6 h-6" />
+                      </div>
+                      <h4 className="text-base font-black text-emerald-700 dark:text-emerald-400">
+                        شما در مراحل قبل برنده شده‌اید
+                      </h4>
+                      <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                        مطابق قوانین این مسابقه، برندگان قبلی در سوالات بعدی شرکت نمی‌کنند. می‌توانید قرعه‌کشی این سوال را زنده ببینید.
+                      </p>
+                    </div>
+                  ) : showWaitingAfterAnswer ? (
+                    /* Dedicated calm waiting panel right after user submits their answer */
+                    <div className="p-6 sm:p-8 rounded-3xl bg-gradient-to-br from-rose-500/8 via-white/80 to-emerald-500/8 dark:from-rose-500/12 dark:via-slate-950/70 dark:to-emerald-500/10 border border-rose-500/25 text-center space-y-4">
+                      <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto">
+                        <SolarIcon name="check-circle" className="w-8 h-8" />
+                      </div>
+                      <div className="space-y-1.5">
+                        <h4 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
+                          پاسخ شما با موفقیت ثبت شد
+                        </h4>
+                        <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                          منتظر پایان زمان سوال، ثبت پاسخ سایر شرکت‌کنندگان یا اعلام مدیر برای ورود به مرحله نتایج و قرعه‌کشی باشید.
+                        </p>
+                      </div>
+                      <div className="inline-block max-w-full px-4 py-2 rounded-2xl bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-white/10 text-xs sm:text-sm">
+                        <span className="text-slate-500 dark:text-slate-400">گزینه انتخابی شما: </span>
+                        <strong className="text-slate-900 dark:text-white">{myChoice}</strong>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-center gap-3 text-xs text-slate-600 dark:text-slate-300 tabular-nums pt-1">
+                        <span>زمان باقی‌مانده: <strong className="text-[#e14974] dark:text-rose-400">{liveSecondsLeft} ثانیه</strong></span>
+                        <span className="text-slate-300 dark:text-slate-700">·</span>
+                        <span>پاسخ‌داده‌شده: <strong className="text-slate-900 dark:text-white">{liveQuestion.stats?.total_answered ?? 0}</strong></span>
+                      </div>
+                      {liveSecondsLeft > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setEditingLiveAnswer(true)}
+                          className="text-xs font-semibold text-[#e14974] dark:text-rose-400 hover:underline cursor-pointer"
+                        >
+                          می‌خواهم پاسخ خود را تغییر دهم
+                        </button>
+                      )}
                     </div>
                   ) : (
-                    <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold bg-emerald-500/10 border border-emerald-500/25 text-emerald-700 dark:text-emerald-400">
-                      <SolarIcon name="check-circle" className="w-4 h-4" />
-                      <span>زمان این سوال پایان یافت</span>
+                    <div className="space-y-3">
+                      {q.options.map((option, idx) => {
+                        const isSelected = myChoice === option;
+                        const isCorrectOption = isRevealed && q.correct_answer === option;
+                        const isWrongSelected = isRevealed && isSelected && !isCorrectOption;
+
+                        let btnStyle =
+                          'bg-slate-50/80 dark:bg-slate-950/60 border-slate-200/80 dark:border-slate-800 text-slate-700 dark:text-slate-200';
+                        if (isCorrectOption) {
+                          btnStyle =
+                            'bg-emerald-500/12 border-emerald-500 text-emerald-800 dark:text-emerald-300 font-bold';
+                        } else if (isWrongSelected) {
+                          btnStyle = 'bg-red-500/10 border-red-500/60 text-red-700 dark:text-red-400';
+                        } else if (isSelected && isAnswering) {
+                          btnStyle =
+                            'bg-rose-500/10 dark:bg-rose-500/15 border-[#e14974] dark:border-rose-400 text-slate-900 dark:text-white shadow-sm';
+                        } else if (isAnswering) {
+                          btnStyle += ' hover:border-rose-300 dark:hover:border-rose-500/40 cursor-pointer';
+                        }
+
+                        return (
+                          <button
+                            key={idx}
+                            type="button"
+                            disabled={!isAnswering || liveSubmitting}
+                            onClick={() => handleSelectLiveAnswer(option)}
+                            className={`w-full text-start px-5 py-4 rounded-2xl border transition-all text-sm sm:text-[15px] font-medium flex items-center justify-between gap-3 disabled:cursor-default ${btnStyle}`}
+                          >
+                            <span className="leading-relaxed">{option}</span>
+                            {isCorrectOption ? (
+                              <SolarIcon name="check-circle" className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                            ) : isWrongSelected ? (
+                              <SolarIcon name="x" className="w-5 h-5 text-red-500 shrink-0" />
+                            ) : (
+                              <span
+                                className={`w-6 h-6 rounded-full border-2 flex items-center justify-center shrink-0 transition-all ${
+                                  isSelected
+                                    ? 'bg-gradient-to-br from-[#e14974] to-[#f4824f] border-transparent text-white text-xs'
+                                    : 'border-slate-300 dark:border-slate-600'
+                                }`}
+                              >
+                                {isSelected ? '✓' : ''}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {saveNotice && (
+                    <div className="p-3 rounded-2xl bg-red-500/10 border border-red-500/25 text-red-600 dark:text-red-400 text-xs flex items-center gap-2">
+                      <SolarIcon name="alert-circle" className="w-4 h-4 shrink-0" />
+                      <span>{saveNotice}</span>
+                    </div>
+                  )}
+
+                  {/* Revealed Stats + Phase-specific Review / Rolling Wheel / Winner Card */}
+                  {isRevealed && (
+                    <div className="space-y-4 pt-4 border-t border-slate-100 dark:border-white/5">
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-center tabular-nums">
+                        <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-white/10">
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400 block mb-0.5">آنلاین</span>
+                          <span className="text-lg font-black text-slate-900 dark:text-white">{displayOnlineCount}</span>
+                        </div>
+                        <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-white/10">
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400 block mb-0.5">پاسخ‌داده</span>
+                          <span className="text-lg font-black text-slate-900 dark:text-white">{liveQuestion.stats?.total_answered ?? 0}</span>
+                        </div>
+                        <div className="p-3 rounded-2xl bg-emerald-500/8 border border-emerald-500/20">
+                          <span className="text-[11px] text-emerald-700 dark:text-emerald-400 block mb-0.5">صحیح</span>
+                          <span className="text-lg font-black text-emerald-600 dark:text-emerald-400">{liveQuestion.stats?.correct_count ?? 0}</span>
+                        </div>
+                        <div className="p-3 rounded-2xl bg-red-500/8 border border-red-500/20">
+                          <span className="text-[11px] text-red-700 dark:text-red-400 block mb-0.5">اشتباه</span>
+                          <span className="text-lg font-black text-red-600 dark:text-red-400">{wrongCount}</span>
+                        </div>
+                        <div className="col-span-2 sm:col-span-1 p-3 rounded-2xl bg-rose-500/8 border border-rose-500/20">
+                          <span className="text-[11px] text-[#e14974] dark:text-rose-400 block mb-0.5">واجد شرایط</span>
+                          <span className="text-lg font-black text-[#e14974] dark:text-rose-400">{liveQuestion.stats?.eligible_count ?? 0}</span>
+                        </div>
+                      </div>
+
+                      {myChoice && (
+                        <div className={`text-center text-xs sm:text-sm font-bold ${iAnsweredCorrectly ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>
+                          {iAnsweredCorrectly ? 'آفرین! پاسخ شما صحیح بود.' : 'متأسفانه پاسخ شما نادرست بود.'}
+                        </div>
+                      )}
+
+                      {/* Phase: review (timer ended, waiting for admin to press draw) */}
+                      {isReview && (
+                        <div className="p-5 sm:p-6 rounded-3xl bg-gradient-to-br from-rose-500/8 to-amber-500/6 border border-rose-500/25 text-center space-y-2">
+                          <div className="w-12 h-12 rounded-2xl bg-rose-500/15 text-[#e14974] dark:text-rose-400 flex items-center justify-center mx-auto">
+                            <SolarIcon name="gift" className="w-6 h-6" />
+                          </div>
+                          {(liveQuestion.stats?.eligible_count ?? 0) > 0 ? (
+                            <>
+                              <h4 className="text-base font-black text-slate-900 dark:text-white">
+                                زمان سوال پایان یافت
+                              </h4>
+                              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                                در انتظار آغاز قرعه‌کشی این سوال توسط مدیریت... به محض شروع، گردونه ۱۱ رقمی شماره برنده همین‌جا نمایش داده می‌شود.
+                              </p>
+                            </>
+                          ) : (
+                            <>
+                              <h4 className="text-base font-black text-slate-900 dark:text-white">
+                                زمان سوال پایان یافت
+                              </h4>
+                              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                                برای این سوال پاسخ‌دهنده صحیح واجد شرایطی ثبت نشده است؛ منتظر سوال بعدی باشید.
+                              </p>
+                            </>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Phase: drawing (synchronized 11-digit rolling phone wheel — middle 3 digits masked) */}
+                      {isDrawing && liveQuestion.draw_roll && (
+                        <LiveDrawWheel
+                          targetMobile={liveQuestion.draw_roll.target_mobile}
+                          endsAt={liveQuestion.draw_roll.ends_at}
+                          durationMs={liveQuestion.draw_roll.duration_ms}
+                          serverOffsetMs={serverOffsetMsRef.current}
+                          label={`در حال قرعه‌کشی سوال ${liveQuestion.index + 1}...`}
+                        />
+                      )}
+
+                      {/* Phase: drawn (persistent summary + button to reopen Winner Modal / BottomSheet) */}
+                      {isDrawn && (
+                        <>
+                          {liveQuestion.winner ? (
+                            <div className="p-6 rounded-3xl bg-gradient-to-br from-emerald-500/12 via-teal-500/6 to-amber-500/8 border border-emerald-500/30 text-center space-y-2.5">
+                              <div className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 font-bold text-xs sm:text-sm">
+                                <SolarIcon name="trophy" className="w-5 h-5" />
+                                <span>{liveQuestion.winner.prize_title || `برنده سوال ${liveQuestion.index + 1}`}</span>
+                              </div>
+                              <div className="text-2xl font-black text-slate-900 dark:text-white">
+                                {liveQuestion.winner.first_name} {liveQuestion.winner.last_name}
+                              </div>
+                              <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300">
+                                {liveQuestion.winner.organization && (
+                                  <span className="inline-flex items-center gap-1.5">
+                                    <SolarIcon name="building" className="w-4 h-4 text-[#e14974] dark:text-rose-400" />
+                                    <span>{liveQuestion.winner.organization}</span>
+                                  </span>
+                                )}
+                                <span className="font-bold text-[#e14974] dark:text-rose-400 tabular-nums tracking-wider" dir="ltr">
+                                  {liveQuestion.winner.mobile}
+                                </span>
+                              </div>
+                              {liveQuestion.winner.selected_answer && (
+                                <div className="pt-1 text-xs text-slate-600 dark:text-slate-300">
+                                  پاسخ انتخاب‌شده:{' '}
+                                  <strong className="text-emerald-700 dark:text-emerald-400">
+                                    {liveQuestion.winner.selected_answer}
+                                  </strong>
+                                </div>
+                              )}
+                              <div className="pt-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setWinnerModalOpen(true)}
+                                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white/90 dark:bg-slate-900/90 border border-emerald-500/30 text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10 transition-colors cursor-pointer"
+                                >
+                                  <SolarIcon name="trophy" className="w-3.5 h-3.5" />
+                                  <span>نمایش مجدد کارت برنده</span>
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-white/10 text-center text-sm text-slate-600 dark:text-slate-300">
+                              برای این سوال هیچ پاسخ‌دهنده صحیح و واجد شرایطی وجود نداشت.
+                            </div>
+                          )}
+
+                          <p className="text-center text-xs text-slate-500 dark:text-slate-400">
+                            منتظر اعلام سوال بعدی توسط مدیریت باشید...
+                          </p>
+                        </>
+                      )}
                     </div>
                   )}
                 </div>
-
-                {/* Question text */}
-                <h3 className="text-lg sm:text-2xl font-bold text-slate-900 dark:text-white leading-relaxed [text-wrap:balance]">
-                  {q.text}
-                </h3>
-
-                {/* Winner lockout notice when repeat answering is disabled */}
-                {cannotAnswerBecauseWon ? (
-                  <div className="p-6 rounded-3xl bg-gradient-to-br from-emerald-500/10 to-teal-500/5 border border-emerald-500/25 text-center space-y-2">
-                    <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto">
-                      <SolarIcon name="trophy" className="w-6 h-6" />
-                    </div>
-                    <h4 className="text-base font-black text-emerald-700 dark:text-emerald-400">
-                      شما در مراحل قبل برنده شده‌اید
-                    </h4>
-                    <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                      مطابق قوانین این مسابقه، برندگان قبلی در سوالات بعدی شرکت نمی‌کنند. می‌توانید نتیجه قرعه‌کشی این سوال را زنده ببینید.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {q.options.map((option, idx) => {
-                      const isSelected = myChoice === option;
-                      const isCorrectOption = isRevealed && q.correct_answer === option;
-                      const isWrongSelected = isRevealed && isSelected && !isCorrectOption;
-
-                      let btnStyle =
-                        'bg-slate-50/80 dark:bg-slate-950/60 border-slate-200/80 dark:border-slate-800 text-slate-700 dark:text-slate-200';
-                      if (isCorrectOption) {
-                        btnStyle =
-                          'bg-emerald-500/12 border-emerald-500 text-emerald-800 dark:text-emerald-300 font-bold';
-                      } else if (isWrongSelected) {
-                        btnStyle = 'bg-red-500/10 border-red-500/60 text-red-700 dark:text-red-400';
-                      } else if (isSelected && isAnswering) {
-                        btnStyle =
-                          'bg-rose-500/10 dark:bg-rose-500/15 border-[#e14974] dark:border-rose-400 text-slate-900 dark:text-white shadow-sm';
-                      } else if (isAnswering) {
-                        btnStyle += ' hover:border-rose-300 dark:hover:border-rose-500/40 cursor-pointer';
-                      }
-
-                      return (
-                        <button
-                          key={idx}
-                          type="button"
-                          disabled={!isAnswering || liveSubmitting}
-                          onClick={() => handleSelectLiveAnswer(option)}
-                          className={`w-full text-start px-5 py-4 rounded-2xl border transition-all text-sm sm:text-[15px] font-medium flex items-center justify-between gap-3 disabled:cursor-default ${btnStyle}`}
-                        >
-                          <span className="leading-relaxed">{option}</span>
-                          {isCorrectOption ? (
-                            <SolarIcon name="check-circle" className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                          ) : isWrongSelected ? (
-                            <SolarIcon name="x" className="w-5 h-5 text-red-500 shrink-0" />
-                          ) : (
-                            <span
-                              className={`w-6 h-6 rounded-full border-2 flex items-center justify-center shrink-0 transition-all ${
-                                isSelected
-                                  ? 'bg-gradient-to-br from-[#e14974] to-[#f4824f] border-transparent text-white text-xs'
-                                  : 'border-slate-300 dark:border-slate-600'
-                              }`}
-                            >
-                              {isSelected ? '✓' : ''}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {saveNotice && (
-                  <div className="p-3 rounded-2xl bg-red-500/10 border border-red-500/25 text-red-600 dark:text-red-400 text-xs flex items-center gap-2">
-                    <SolarIcon name="alert-circle" className="w-4 h-4 shrink-0" />
-                    <span>{saveNotice}</span>
-                  </div>
-                )}
-
-                {/* Waiting confirmation after answering */}
-                {isAnswering && myChoice && !cannotAnswerBecauseWon && (
-                  <div className="p-4 rounded-2xl bg-rose-500/8 border border-rose-500/20 text-xs sm:text-sm text-[#e14974] dark:text-rose-300 flex items-center gap-2.5">
-                    <SolarIcon name="check-circle" className="w-5 h-5 shrink-0" />
-                    <span>پاسخ شما ثبت شد؛ منتظر پایان زمان و قرعه‌کشی این سوال...</span>
-                  </div>
-                )}
-
-                {/* Revealed Stats + Instant Draw Winner Card */}
-                {isRevealed && (
-                  <div className="space-y-4 pt-4 border-t border-slate-100 dark:border-white/5">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
-                      <div className="text-slate-600 dark:text-slate-300 tabular-nums">
-                        کل پاسخ‌ها: <strong className="text-slate-900 dark:text-white">{liveQuestion.stats?.total_answered ?? 0}</strong>
-                        <span className="mx-2 text-slate-300 dark:text-slate-700">·</span>
-                        پاسخ‌های صحیح: <strong className="text-emerald-600 dark:text-emerald-400">{liveQuestion.stats?.correct_count ?? 0}</strong>
-                      </div>
-                      {myChoice && (
-                        <span className={`font-bold ${iAnsweredCorrectly ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>
-                          {iAnsweredCorrectly ? 'پاسخ شما صحیح بود!' : 'پاسخ شما اشتباه بود.'}
-                        </span>
-                      )}
-                    </div>
-
-                    {liveQuestion.winner ? (
-                      <div className="p-6 rounded-3xl bg-gradient-to-br from-emerald-500/12 via-teal-500/6 to-amber-500/8 border border-emerald-500/30 text-center space-y-2.5">
-                        <div className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 font-bold text-xs sm:text-sm">
-                          <SolarIcon name="trophy" className="w-5 h-5" />
-                          <span>{liveQuestion.winner.prize_title || `برنده سوال ${liveQuestion.index + 1}`}</span>
-                        </div>
-                        <div className="text-2xl font-black text-slate-900 dark:text-white">
-                          {liveQuestion.winner.first_name} {liveQuestion.winner.last_name}
-                        </div>
-                        <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300">
-                          {liveQuestion.winner.organization && (
-                            <span className="inline-flex items-center gap-1.5">
-                              <SolarIcon name="building" className="w-4 h-4 text-[#e14974] dark:text-rose-400" />
-                              <span>{liveQuestion.winner.organization}</span>
-                            </span>
-                          )}
-                          <span className="font-bold text-[#e14974] dark:text-rose-400 tabular-nums" dir="ltr">
-                            {liveQuestion.winner.mobile}
-                          </span>
-                        </div>
-                        {liveQuestion.winner.selected_answer && (
-                          <div className="pt-2 text-xs text-slate-600 dark:text-slate-300">
-                            پاسخ انتخاب‌شده:{' '}
-                            <strong className="text-emerald-700 dark:text-emerald-400">
-                              {liveQuestion.winner.selected_answer}
-                            </strong>
-                          </div>
-                        )}
-                      </div>
-                    ) : (
-                      <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-white/10 text-center text-sm text-slate-600 dark:text-slate-300">
-                        برای این سوال هیچ پاسخ‌دهنده صحیح و واجد شرایطی وجود نداشت.
-                      </div>
-                    )}
-
-                    <p className="text-center text-xs text-slate-500 dark:text-slate-400">
-                      منتظر اعلام سوال بعدی توسط مدیریت باشید...
-                    </p>
-                  </div>
-                )}
               </div>
-            </div>
+
+              <WinnerRevealModal
+                open={winnerModalOpen && isDrawn && Boolean(liveQuestion.winner)}
+                winner={liveQuestion.winner}
+                questionIndex={liveQuestion.index}
+                maskMiddleThree
+                onClose={() => setWinnerModalOpen(false)}
+              />
+            </>
           );
         })()}
 

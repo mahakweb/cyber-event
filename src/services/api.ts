@@ -125,12 +125,28 @@ export const api = {
     const res = await axios.post('/api/admin/competition/start');
     return res.data;
   },
+  prepareLiveQuestion: async (index?: number) => {
+    const res = await axios.post('/api/admin/competition/prepare-question', index !== undefined ? { index } : {});
+    return res.data;
+  },
+  launchLiveQuestion: async () => {
+    const res = await axios.post('/api/admin/competition/launch-question');
+    return res.data;
+  },
   nextCompetitionQuestion: async () => {
     const res = await axios.post('/api/admin/competition/next-question');
     return res.data;
   },
+  closeCurrentQuestion: async () => {
+    const res = await axios.post('/api/admin/competition/close-current');
+    return res.data;
+  },
   drawCurrentQuestionWinner: async () => {
     const res = await axios.post('/api/admin/competition/draw-current');
+    return res.data;
+  },
+  getQuestionRespondents: async (questionId: number) => {
+    const res = await axios.get(`/api/admin/competition/question/${questionId}/respondents`);
     return res.data;
   },
   resetCompetition: async () => {

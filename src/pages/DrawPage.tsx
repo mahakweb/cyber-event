@@ -142,8 +142,8 @@ export const DrawPage: React.FC<DrawPageProps> = ({ isAdminLoggedIn }) => {
   const formatDisplayMobile = (mobile: string) => {
     if (!mobile) return '****';
     if (mobile.includes('*')) return mobile;
-    if (mobile.length < 7) return '****';
-    return `${mobile.slice(0, 4)}****${mobile.slice(-3)}`;
+    if (mobile.length < 8) return '****';
+    return `${mobile.slice(0, 4)}***${mobile.slice(-4)}`;
   };
 
   const badge = settings?.draw_badge_text?.trim() || '';
